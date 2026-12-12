@@ -554,6 +554,27 @@ struct FailingRunner: CommandRunning {
         withExtendedLifetime(requests) {}
     }
 
+    /// The ASUS comes back while it mirrors the built-in display, at the size mirroring
+    /// gives it. That is not a size the person chose for it, and no moment to switch it:
+    /// the switch waits until mirroring is over and is made then.
+    @Test func waitsToSwitchUntilMirroringIsOver() throws {
+        try stageSetup(switchTo: Self.native)
+        var mirrored = SharpScalingGallery.withSharpModes(Self.asus, sizes: Self.sizes)
+        mirrored.isInMirrorSet = true
+        mirrored.currentModeID = try Self.mode(of: mirrored, width: 1920, pixelWidth: 1920).modeID
+        service.set([Self.builtIn])
+        model.displaysDidChange()
+        service.set([Self.builtIn, mirrored])
+        model.displaysDidChange()
+        #expect(service.changes.isEmpty)
+
+        service.set([Self.builtIn, SharpScalingGallery.withSharpModes(Self.asus, sizes: Self.sizes)])
+        model.displaysDidChange()
+        let display = try asus()
+        #expect(sharp.isSharp(display))
+        #expect(service.changes.count == 1)
+    }
+
     /// Another user of this Mac set Sharp Scaling up with the switch. The file is there for
     /// everyone, but the switch is theirs: this user's display stays as it is, and the page
     /// offers the sharp size.

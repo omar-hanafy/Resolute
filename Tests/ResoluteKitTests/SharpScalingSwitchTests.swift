@@ -47,6 +47,20 @@ import Testing
         #expect(decide(record, [Candidate(display: monitor(current: 2), isReady: true)]) == .make(on: 7))
     }
 
+    /// A display in a mirror set takes the mode the set needs. That is no choice of the
+    /// person's to respect for good, and no moment to switch a display unasked.
+    @Test func waitsWhileADisplayIsInAMirrorSet() {
+        let record = record(askedOf: monitor())
+        var mirrored = monitor()
+        mirrored.isInMirrorSet = true
+        #expect(decide(record, [Candidate(display: mirrored, isReady: true)]) == .wait)
+        mirrored.currentModeID = 4
+        #expect(decide(record, [Candidate(display: mirrored, isReady: true)]) == .wait)
+        // Once mirroring is over, the mode it has then counts.
+        #expect(decide(record, [Candidate(display: monitor(), isReady: true)]) == .make(on: 7))
+        #expect(decide(record, [Candidate(display: monitor(current: 4), isReady: true)]) == .leave)
+    }
+
     /// The override file is there for every user of the Mac, each with display settings and
     /// a Resolute of their own. Only the one who asked gets the switch.
     @Test func leavesASwitchAnotherUserAskedFor() {

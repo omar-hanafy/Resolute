@@ -18,8 +18,9 @@ public enum SharpScalingSwitch: Hashable, Sendable {
     }
 
     /// Not yet: the display it was asked for is away or hasn't read the file, or a display
-    /// uses a hidden mode. A hidden mode is on trial or kept until logout at most, so it
-    /// says nothing about the mode the display is meant to use.
+    /// uses a hidden mode or is in a mirror set. A hidden mode is on trial or kept until
+    /// logout at most, and a mirrored display takes the mode its mirror set needs, so
+    /// neither says anything about the mode the display is meant to use.
     case wait
     /// Never: the display uses another mode by now, or was in a sharp size since, so the
     /// person chose; or nothing tells which of several displays was meant; or another user
@@ -42,6 +43,9 @@ public enum SharpScalingSwitch: Hashable, Sendable {
         // itself, and the app's log of its own switches doesn't know. History does.
         guard !named.contains(where: { hasGoneSharp($0.display, since: record, in: history) }) else { return .leave }
         guard named.allSatisfy({ $0.display.currentMode.map { $0.origin != .hidden } ?? false }) else { return .wait }
+        // Nor is the mode of a display that mirrors another, or is mirrored, a choice of
+        // its own, and a switch under a presentation is not one to make unasked.
+        guard !named.contains(where: \.display.isInMirrorSet) else { return .wait }
         let unchanged = named.filter { $0.display.currentMode.map(origin.isShown(by:)) ?? false }
         switch unchanged.count {
         case 0:
