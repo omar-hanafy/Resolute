@@ -470,6 +470,43 @@ struct FailingRunner: CommandRunning {
         return (model, service, hidden)
     }
 
+    /// A request from `resolute` has its question up, for a hidden mode that made the ASUS
+    /// drop and come back with its sizes, in the mode it used before. Nothing goes over a
+    /// Keep/Revert question, so the switch waits for the answer and is made after it.
+    @Test func switchesOnceARequestFromTheCommandLineIsAnswered() async throws {
+        try stageSetup(switchTo: Self.native)
+        let screen = FakeTrialScreen()
+        let requests = screen.requests(clock: TrialTestClock())
+        model.agentRequests = requests
+        let request = ConfirmHiddenModeRequest(
+            display: .init(
+                name: Self.asus.name, id: Self.asus.id, vendorID: Self.asus.vendorID, productID: Self.asus.productID,
+                serialNumber: Self.asus.serialNumber
+            ),
+            mode: "3200 × 1800", modeID: 900, previousMode: "2560 × 1440", previousModeID: 1, trialSeconds: 15,
+            requester: Requester(agent: "Claude Code", app: "Terminal")
+        )
+        let answer = Task { await requests.answer(request) }
+        let dialog = try await screen.dialog()
+        #expect(requests.isAsking)
+        reconnect(offering: Self.sizes)
+        #expect(sharp.stage(for: try asus()) != nil)
+        #expect(service.changes.isEmpty)
+
+        dialog.revert()
+        _ = await answer.value
+        let deadline = ContinuousClock.now + .seconds(30)
+        while service.changes.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let display = try asus()
+        let sharpNative = try #require(display.modes.first { Self.native.isDrawn(by: $0) && $0.refreshRate == 75 })
+        let expected = [FakeDisplayService.Change(displayID: Self.asus.id, modeID: sharpNative.modeID, scope: .permanent)]
+        #expect(service.changes == expected)
+        #expect(sharp.isSharp(display))
+        withExtendedLifetime(requests) {}
+    }
+
     /// `resolute scaling on --switch`, run again after the reconnect while Resolute was not
     /// running, made the switch itself, and the person went back since. History, which the
     /// command shares with the app, says so, and the app doesn't switch again.

@@ -42,6 +42,8 @@ final class SharpScalingModel {
     @ObservationIgnored var isEditorWriting: @MainActor () -> Bool = { false }
     /// Set while the switch to sharp sizes waits for a switch under way to end.
     @ObservationIgnored private var isSwitchWaiting = false
+    /// Set while it waits for the answer to a request from `resolute`.
+    @ObservationIgnored private var isSwitchWaitingForAnswer = false
     @ObservationIgnored let store: OverrideStore
     /// When this Mac started: every display has read its override file since.
     @ObservationIgnored var systemStart: Date? = SharpScalingStatus.systemStart()
@@ -395,6 +397,12 @@ final class SharpScalingModel {
             }
             return
         }
+        // A request from `resolute` has its Keep/Revert question up without a switch of the
+        // app's under way, and the question is about a display this switch may change.
+        if let requests = app.agentRequests, requests.isAsking {
+            switchOnceAnswered(requests)
+            return
+        }
         var switched = false
         var seen: Set<OverrideKey> = []
         for display in displays {
@@ -419,6 +427,26 @@ final class SharpScalingModel {
             }
         }
         if switched { reload(app.displays) }
+    }
+
+    /// Looks at the switch again once `requests` has its answer. The command puts its mode
+    /// back after that, which the screens tell of; until then the display uses a hidden
+    /// mode, which the switch waits out.
+    private func switchOnceAnswered(_ requests: AgentRequests) {
+        guard !isSwitchWaitingForAnswer else { return }
+        isSwitchWaitingForAnswer = true
+        withObservationTracking {
+            _ = requests.isAsking
+        } onChange: { [weak self] in
+            // Told as the question is about to end; the run loop's next turn comes after.
+            MainRunLoop.perform { [weak self] in
+                guard let self, let app = self.app else { return }
+                isSwitchWaitingForAnswer = false
+                app.refresh()
+                reload(app.displays)
+                switchToSharpSizes(on: app.displays)
+            }
+        }
     }
 
     /// Whether macOS has read `display`'s override and offers sharp sizes for it.

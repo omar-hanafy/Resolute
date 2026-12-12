@@ -191,7 +191,8 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
   display used. The app makes the switch once the display offers the sizes, on that display
   and only while it still uses that mode: another listed mode means the person chose since,
   and the switch is left for good. A hidden mode, on trial or kept until logout, says
-  nothing either way, so the switch waits. Identical displays share one override file; when
+  nothing either way, so the switch waits, as it does for the answer while a request from
+  `resolute` has its question up. Identical displays share one override file; when
   nothing tells them apart neither is switched, and each page offers the sharp size instead.
   `resolute scaling on --switch` saves the switch only when macOS can't make it yet; one
   the command made itself shows in History, which the app reads before making its own.
