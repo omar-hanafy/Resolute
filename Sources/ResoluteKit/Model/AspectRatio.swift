@@ -35,10 +35,13 @@ public struct AspectRatio: Hashable, Sendable, CustomStringConvertible {
         return String(format: "%.2f:1", value)
     }
 
-    /// The height that gives this ratio at `width`.
+    /// The height that gives this ratio at `width`. Every width has one, the nearest an Int
+    /// holds: for a ratio taller than wide, a very large width gives a quotient past that,
+    /// and converting it would end the process.
     public func height(forWidth width: Int) -> Int {
         guard value > 0 else { return 0 }
-        return Int((Double(width) / value).rounded())
+        let height = (Double(width) / value).rounded()
+        return Int(exactly: height) ?? (height < 0 ? .min : .max)
     }
 
     private static func greatestCommonDivisor(_ a: Int, _ b: Int) -> Int {

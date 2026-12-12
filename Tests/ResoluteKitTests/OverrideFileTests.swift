@@ -456,6 +456,20 @@ import Testing
         #expect(AspectRatio(width: 64, height: 27).height(forWidth: 3840) == 1620)
         #expect(AspectRatio.presets.map(\.description) == ["16:9", "16:10", "21:9", "32:9", "64:27", "4:3", "3:2"])
     }
+
+    /// A panel taller than wide, such as a 2560 × 2880 one, gives a height larger than the
+    /// width, and for a 19-digit width one that no Int holds. Converting it ended the app
+    /// from the Add Resolution sheet; now the nearest Int is the answer.
+    @Test(arguments: [
+        ("2560:2880", 9_000_000_000_000_000_000, Int.max), ("1920:1920", Int.max, Int.max), ("9:16", Int.max, Int.max),
+        ("9:16", Int.min, Int.min), ("1:1", Int.min, Int.min), ("2:1", Int.max, 4_611_686_018_427_387_904),
+        ("2560:2880", 2560, 2880), ("16:9", -1920, -1080), ("16:9", 0, 0), ("0:0", 1920, 0),
+    ])
+    func givesEveryWidthAHeight(ratio: String, width: Int, expected: Int) throws {
+        let sides = ratio.split(separator: ":").compactMap { Int($0) }
+        try #require(sides.count == 2)
+        #expect(AspectRatio(width: sides[0], height: sides[1]).height(forWidth: width) == expected)
+    }
 }
 
 @Suite struct ScaleResolutionParsingTests {
