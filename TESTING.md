@@ -59,6 +59,7 @@ The automated tests can't see the screen, so these checks need a person, and som
 - [ ] Without the app, `resolute set --mode-id <id> --allow-hidden` asks in the terminal: `y` keeps the mode; anything else, Ctrl-C or 15 seconds reverts it. Closing the terminal window during the prompt reverts it too. With neither the app nor a terminal, nothing changes. Run by an agent (try `CLAUDECODE=1 resolute set …` in a terminal), it does not ask in the terminal either: it says to open the app, and nothing changes.
 - [ ] After Keep, log out and back in: the hidden mode is gone, as the Kept notice says.
 - [ ] Quit Resolute with a pending restore asks first (Keep Running is the default); after Quit Anyway, History says the previous mode was not put back.
+- [ ] Logging out or restarting with a pending restore goes ahead without that question. After logging in again the hidden mode is gone, and History says the previous mode was not put back.
 - [ ] While a countdown is up, an alert from elsewhere (an agent notification's Undo, a failed Sharp Scaling write) waits until the countdown is over.
 - [ ] A display reconnected with changed display/mode IDs restores only a uniquely identified matching display and mode. Another monitor reusing an ID is not changed.
 

@@ -100,12 +100,12 @@ func offscreenWindow() -> NSWindow {
         #expect(TerminationPolicy.decide(State(request: .commandQ, hasOpenWindow: true, isPanelKey: true)) == .quit(asking: []))
     }
 
-    @Test(arguments: [TerminationRequest.explicit, .system])
+    @Test(arguments: [TerminationRequest.explicit, .system, .sessionEnd])
     func quitResoluteQuitsEvenWithTheWindowOpen(_ request: TerminationRequest) {
         #expect(TerminationPolicy.decide(State(request: request, hasOpenWindow: true)) == .quit(asking: []))
     }
 
-    @Test(arguments: [TerminationRequest.commandQ, .explicit, .system])
+    @Test(arguments: [TerminationRequest.commandQ, .explicit, .system, .sessionEnd])
     func refusesDuringASwitchOrAWrite(_ request: TerminationRequest) {
         #expect(TerminationPolicy.decide(State(request: request, hasOpenWindow: true, isChangingMode: true)) == .refuse)
         #expect(TerminationPolicy.decide(State(request: request, isWritingOverride: true)) == .refuse)
@@ -117,6 +117,56 @@ func offscreenWindow() -> NSWindow {
             == .quit(asking: [.unsavedCustomResolutions(displayName: "Studio")]))
         #expect(TerminationPolicy.decide(State(request: .system, hasPendingRestores: true, unsavedOverrideName: "Studio"))
             == .quit(asking: [.pendingRestores, .unsavedCustomResolutions(displayName: "Studio")]))
+    }
+
+    /// Logging out, restarting and shutting down end the session, and a hidden mode on trial
+    /// with it. Asking about a waiting revert there held the logout up until someone answered,
+    /// and Return, Esc or nobody at the Mac cancelled it.
+    @Test func loggingOutDoesNotAskAboutAWaitingRevert() {
+        #expect(TerminationPolicy.decide(State(request: .sessionEnd, hasPendingRestores: true)) == .quit(asking: []))
+        #expect(TerminationPolicy.decide(State(request: .sessionEnd, hasOpenWindow: true, hasPendingRestores: true)) == .quit(asking: []))
+        // Unsaved changes are still asked about, as any app asks at logout.
+        #expect(TerminationPolicy.decide(State(request: .sessionEnd, hasPendingRestores: true, unsavedOverrideName: "Studio"))
+            == .quit(asking: [.unsavedCustomResolutions(displayName: "Studio")]))
+        // A quit from the Dock or a script ends no session, so it still asks.
+        #expect(TerminationPolicy.decide(State(request: .system, hasPendingRestores: true)) == .quit(asking: [.pendingRestores]))
+    }
+
+    static func quitEvent() -> NSAppleEventDescriptor {
+        NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication),
+            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+        )
+    }
+
+    /// macOS says why it quits every app in the quit event's `kAEQuitReason`.
+    @Test(arguments: [
+        OSType(kAELogOut), OSType(kAEReallyLogOut), OSType(kAERestart), OSType(kAEShowRestartDialog),
+        OSType(kAEShutDown), OSType(kAEShowShutdownDialog),
+    ])
+    func readsLoggingOutRestartingAndShuttingDown(_ reason: OSType) {
+        let asAttribute = Self.quitEvent()
+        asAttribute.setAttribute(NSAppleEventDescriptor(enumCode: reason), forKeyword: AEKeyword(kAEQuitReason))
+        #expect(TerminationRequest(isExplicit: false, appleEvent: asAttribute) == .sessionEnd)
+        let asParameter = Self.quitEvent()
+        asParameter.setParam(NSAppleEventDescriptor(typeCode: reason), forKeyword: AEKeyword(kAEQuitReason))
+        #expect(TerminationRequest(isExplicit: false, appleEvent: asParameter) == .sessionEnd)
+        // Quit Resolute chosen as the session ends is still Quit Resolute.
+        #expect(TerminationRequest(isExplicit: true, appleEvent: asAttribute) == .explicit)
+    }
+
+    @Test func aQuitForAnotherReasonEndsNoSession() {
+        let quitAll = Self.quitEvent()
+        quitAll.setAttribute(NSAppleEventDescriptor(enumCode: OSType(kAEQuitAll)), forKeyword: AEKeyword(kAEQuitReason))
+        #expect(TerminationRequest(isExplicit: false, appleEvent: quitAll) == .system)
+        #expect(TerminationRequest(isExplicit: false, appleEvent: Self.quitEvent()) == .system)
+        // An event that isn't a quit says nothing, whatever it carries.
+        let open = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
+            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+        )
+        open.setAttribute(NSAppleEventDescriptor(enumCode: OSType(kAEReallyLogOut)), forKeyword: AEKeyword(kAEQuitReason))
+        #expect(TerminationRequest(isExplicit: false, appleEvent: open) == .commandQ)
     }
 
     @Test func tellsQuitResoluteFromCommandQAndFromOtherApps() {
