@@ -73,7 +73,7 @@ The automated tests can't see the screen, so these checks need a person, and som
 ### Shortcuts and Spotlight (the app built by `Scripts/build-app.sh`, in /Applications)
 
 - [ ] The Shortcuts app lists Resolute's actions: Apply Preset, Set Resolution, Set Refresh Rate, Mirror Displays, Get Displays and Open Resolute, worded as in Figma (Apply Resolute preset *Coding*, Set resolution of *display* to *size*, …).
-- [ ] Each runs: a preset applies, a size and a rate switch the display named, mirroring turns on and off, Get Displays returns both displays with their modes, Open Resolute opens the window. With Resolute not running, the first action launches it and runs.
+- [ ] Each runs: a preset applies, a size and a rate switch the display named, mirroring turns on and off, Get Displays returns both displays with their modes, Open Resolute opens the window in front of Shortcuts. With Resolute not running, the first action launches it and runs.
 - [ ] Set Resolution offers only the sizes the chosen display lists, never its hidden ones; Set Refresh Rate only the rates at its current size.
 - [ ] History shows each change from Shortcuts with Shortcuts as the source, its Shortcuts filter appears, and Undo puts the change back.
 - [ ] While a hidden mode's Keep/Revert countdown is up, running an action fails with "Resolute is asking whether to keep a display setting…" and changes nothing.

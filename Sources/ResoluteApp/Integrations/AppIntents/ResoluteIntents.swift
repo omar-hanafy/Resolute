@@ -126,6 +126,11 @@ struct OpenResoluteIntent: AppIntent {
         IntentDescription("Opens the Resolute window.")
     }
 
+    /// macOS brings Resolute to the front before it runs the action. Run in the background as
+    /// the other actions are, Resolute could only ask to come forward, which macOS may turn
+    /// down while Shortcuts or Spotlight is in front, leaving the window behind them.
+    static let openAppWhenRun: Bool = true
+
     @MainActor
     func perform() async throws -> some IntentResult {
         try await ShortcutActions.current().openWindow()

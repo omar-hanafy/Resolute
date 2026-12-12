@@ -371,6 +371,17 @@ import Testing
     // MARK: - The intents
 
     /// Each intent's description is the one Shortcuts shows: it witnesses the protocol's.
+    /// Only Open Resolute needs Resolute in front; the others change a display from the
+    /// background, where the person stays in the app they are in.
+    @Test func onlyOpenResoluteBringsTheAppToTheFront() {
+        #expect(OpenResoluteIntent.openAppWhenRun)
+        #expect(!ApplyPresetIntent.openAppWhenRun)
+        #expect(!SetResolutionIntent.openAppWhenRun)
+        #expect(!SetRefreshRateIntent.openAppWhenRun)
+        #expect(!MirrorDisplaysIntent.openAppWhenRun)
+        #expect(!GetDisplaysIntent.openAppWhenRun)
+    }
+
     @Test func intentsDescribeThemselves() {
         func description<Intent: AppIntent>(_: Intent.Type) -> IntentDescription? { Intent.description }
         #expect(description(ApplyPresetIntent.self) != nil)
