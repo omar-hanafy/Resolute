@@ -59,15 +59,33 @@ struct FailingRunner: CommandRunning {
         try #require(model.displays.first { $0.id == Self.asus.id })
     }
 
-    /// Writes the design's sizes as the ASUS's override, as setup does.
-    func stageSetup(sizes: [SharpSize] = sizes, switchTo: SharpSize? = nil, saved: Date = Date().addingTimeInterval(-60)) throws {
-        let key = OverrideKey(display: Self.asus)
+    /// Writes the design's sizes as the ASUS's override, as setup does. A switch is asked
+    /// for the ASUS as it is in `Self.asus`, unless `switchFrom` says otherwise.
+    func stageSetup(
+        sizes: [SharpSize] = sizes, switchTo: SharpSize? = nil,
+        switchFrom: SharpScalingRecord.SwitchOrigin? = SharpScalingRecord.SwitchOrigin(asus),
+        saved: Date = Date().addingTimeInterval(-60)
+    ) throws {
+        try Self.stageSetup(at: root, sizes: sizes, switchTo: switchTo, switchFrom: switchFrom, saved: saved)
+        sharp.reload()
+    }
+
+    static func stageSetup(
+        at root: URL, for display: Display = asus, sizes: [SharpSize] = sizes, switchTo: SharpSize?,
+        switchFrom: SharpScalingRecord.SwitchOrigin?, saved: Date = Date().addingTimeInterval(-60)
+    ) throws {
+        let key = OverrideKey(display: display)
         let file = try OverrideStore(locations: .staged(at: root)).editableFile(for: key)
-        let setup = try SharpScalingSetup(file: file, sizes: sizes, offered: [], switchTo: switchTo, now: saved)
+        let setup = try SharpScalingSetup(file: file, sizes: sizes, offered: [], switchTo: switchTo, switchFrom: switchFrom, now: saved)
         let url = OverrideLocations.staged(at: root).userFile(for: key)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try setup.override.propertyListData().write(to: url)
-        sharp.reload()
+    }
+
+    /// The listed mode of `display` with these sizes in points and pixels, at its fastest rate.
+    static func mode(of display: Display, width: Int, pixelWidth: Int) throws -> DisplayMode {
+        let modes = display.modes.filter { $0.width == width && $0.pixelWidth == pixelWidth && $0.origin == .system }
+        return try #require(modes.max { $0.refreshRate < $1.refreshRate })
     }
 
     /// Unplugs the ASUS and plugs it back in, offering the sharp modes for `offered`.
@@ -280,6 +298,196 @@ struct FailingRunner: CommandRunning {
         #expect(current.isHiDPI)
         #expect(SharpSize(current) == SharpSize(width: 2304, height: 1296))
         #expect(current.refreshRate == 75)
+    }
+
+    // MARK: - Which display gets the switch, and when not
+
+    /// Two identical monitors share one override file. Setup from the second one, at
+    /// 1920 × 1080, switches that one to the sharp 1920 × 1080 after both reconnect, and
+    /// leaves the first, which comes first in the app's order, as it is.
+    @Test func switchesTheDisplayItWasAskedForAmongIdenticalOnes() async throws {
+        var first = Self.asus
+        first.serialNumber = 111
+        var second = first
+        second.id = 4
+        second.serialNumber = 222
+        second.currentModeID = try Self.mode(of: second, width: 1920, pixelWidth: 1920).modeID
+        let service = FakeDisplayService(displays: [Self.builtIn, first, second])
+        let model = Self.makeModel(service: service, preferences: preferences, errors: errors, root: root)
+        let shown = try #require(model.displays.first { $0.id == second.id })
+        let choice = SharpScalingSetupChoice(plan: try #require(model.sharpScaling.plan(for: shown)), current: shown.currentMode)
+        #expect(choice.switchTo == SharpSize(width: 1920, height: 1080))
+        #expect(await model.sharpScaling.turnOn(for: shown, sizes: choice.sizes, switchTo: choice.switchTo))
+
+        service.set([Self.builtIn])
+        model.displaysDidChange()
+        let secondBack = SharpScalingGallery.withSharpModes(second, sizes: Self.sizes)
+        service.set([Self.builtIn, SharpScalingGallery.withSharpModes(first, sizes: Self.sizes), secondBack])
+        model.displaysDidChange()
+
+        let sharp = try Self.mode(of: secondBack, width: 1920, pixelWidth: 3840)
+        let expected = [FakeDisplayService.Change(displayID: second.id, modeID: sharp.modeID, scope: .permanent)]
+        #expect(service.changes == expected)
+        #expect(model.sharpScaling.activity?.displayID == second.id)
+        let firstNow = try #require(model.displays.first { $0.id == first.id })
+        #expect(firstNow.currentModeID == first.currentModeID)
+        // Once: another reconnect switches neither.
+        model.displaysDidChange()
+        #expect(service.changes.count == 1)
+    }
+
+    /// Identical monitors that report no serial number can't be told apart by name, but the
+    /// one that was asked still uses the mode it used then.
+    @Test func switchesTheOneIdenticalDisplayThatStillUsesTheModeItWasAskedIn() async throws {
+        let first = Self.asus
+        var second = first
+        second.id = 4
+        second.currentModeID = try Self.mode(of: second, width: 1920, pixelWidth: 1920).modeID
+        let service = FakeDisplayService(displays: [Self.builtIn, first, second])
+        let model = Self.makeModel(service: service, preferences: preferences, errors: errors, root: root)
+        let shown = try #require(model.displays.first { $0.id == second.id })
+        #expect(await model.sharpScaling.turnOn(for: shown, sizes: Self.sizes, switchTo: SharpSize(width: 1920, height: 1080)))
+
+        let secondBack = SharpScalingGallery.withSharpModes(second, sizes: Self.sizes)
+        service.set([Self.builtIn])
+        model.displaysDidChange()
+        service.set([Self.builtIn, SharpScalingGallery.withSharpModes(first, sizes: Self.sizes), secondBack])
+        model.displaysDidChange()
+        #expect(service.changes.map(\.displayID) == [second.id])
+    }
+
+    /// Two identical monitors in the same mode, with nothing to tell them apart: Resolute
+    /// doesn't guess. Each page still offers the sharp version of its size.
+    @Test func switchesNeitherOfTwoIdenticalDisplaysItCantTellApart() async throws {
+        let first = Self.asus
+        var second = first
+        second.id = 4
+        let service = FakeDisplayService(displays: [Self.builtIn, first, second])
+        let model = Self.makeModel(service: service, preferences: preferences, errors: errors, root: root)
+        let shown = try #require(model.displays.first { $0.id == second.id })
+        #expect(await model.sharpScaling.turnOn(for: shown, sizes: Self.sizes, switchTo: Self.native))
+
+        service.set([Self.builtIn])
+        model.displaysDidChange()
+        service.set([
+            Self.builtIn, SharpScalingGallery.withSharpModes(first, sizes: Self.sizes),
+            SharpScalingGallery.withSharpModes(second, sizes: Self.sizes),
+        ])
+        model.displaysDidChange()
+        #expect(service.changes.isEmpty)
+        let back = try #require(model.displays.first { $0.id == second.id })
+        #expect(model.sharpScaling.banner(for: back)?.action == .useSharpVersion)
+        // Not later either, when only one of them still uses that mode.
+        let other = try #require(model.displays.first { $0.id == first.id })
+        let fullHD = try Self.mode(of: other, width: 1920, pixelWidth: 1920)
+        model.apply(fullHD, to: other, from: .window)
+        model.displaysDidChange()
+        #expect(service.changes.map(\.displayID) == [first.id])
+    }
+
+    /// Resolute was not running when the display came back with its sizes, and the person
+    /// chose a size themselves. The next launch leaves it, and so does a later change back.
+    @Test func leavesAModeChosenSinceSetup() throws {
+        try Self.stageSetup(
+            at: root, switchTo: Self.native, switchFrom: SharpScalingRecord.SwitchOrigin(Self.asus),
+            saved: Date().addingTimeInterval(-3 * 86_400)
+        )
+        var ready = SharpScalingGallery.withSharpModes(Self.asus, sizes: Self.sizes)
+        ready.currentModeID = try Self.mode(of: ready, width: 1920, pixelWidth: 3840).modeID
+        let service = FakeDisplayService(displays: [Self.builtIn, ready])
+        let model = Self.makeModel(service: service, preferences: preferences, errors: errors, root: root)
+        model.displaysDidChange()
+        #expect(service.changes.isEmpty)
+        #expect(model.sharpScaling.activity == nil)
+
+        let display = try #require(model.displays.first { $0.id == Self.asus.id })
+        let asked = try #require(display.modes.first { $0.modeID == Self.asus.currentModeID })
+        model.apply(asked, to: display, from: .window)
+        model.displaysDidChange()
+        #expect(service.changes.map(\.modeID) == [asked.modeID])
+    }
+
+    /// A setup that doesn't say which display its switch was asked for, or in which mode, as
+    /// a build before 0.4.0 wrote it: the switch is left to the person.
+    @Test func leavesASwitchThatDoesNotSayWhatItWasAskedFor() throws {
+        try stageSetup(switchTo: Self.native, switchFrom: nil)
+        reconnect(offering: Self.sizes)
+        #expect(service.changes.isEmpty)
+        let back = try asus()
+        #expect(sharp.banner(for: back)?.action == .useSharpVersion)
+    }
+
+    /// The hidden mode a person tried made the display drop and come back with its sizes, and
+    /// the person kept that mode: it stays.
+    @Test func leavesAModeKeptWhileTheSwitchWaited() throws {
+        let (model, service, hidden) = try trialDuringWhichTheSizesArrive(keeps: true)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #expect(service.currentModeID(of: Self.asus.id) == hidden)
+        #expect(service.changes.map(\.modeID).allSatisfy { $0 == hidden })
+        #expect(model.sharpScaling.activity == nil)
+    }
+
+    /// The same trial, not kept: the display is back in the mode it was asked in, so the
+    /// switch is made once the countdown is over.
+    @Test func switchesAfterATrialThatWasNotKept() throws {
+        let (model, service, hidden) = try trialDuringWhichTheSizesArrive(keeps: false)
+        let asked = try #require(Self.asus.currentModeID)
+        #expect(service.currentModeID(of: Self.asus.id) == asked)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let asus = try #require(model.displays.first { $0.id == Self.asus.id })
+        let sharpNative = try #require(asus.modes.first { Self.native.isDrawn(by: $0) && $0.refreshRate == 75 })
+        let expected: [Int32] = [hidden, asked, sharpNative.modeID]
+        #expect(service.changes.map(\.modeID) == expected)
+        #expect(model.sharpScaling.isSharp(asus))
+    }
+
+    /// Sets Sharp Scaling up with the switch, then tries a hidden mode on the ASUS, which
+    /// drops and comes back with the sharp sizes during the countdown. Returns once the
+    /// question is answered.
+    func trialDuringWhichTheSizesArrive(keeps: Bool) throws -> (AppModel, FakeDisplayService, Int32) {
+        let hidden: Int32 = 900
+        var asus = Self.asus
+        asus.modes.append(DisplayMode(
+            modeID: hidden, privateIndex: 899, width: 3200, height: 1800, pixelWidth: 3200, pixelHeight: 1800,
+            refreshRate: 60, bitsPerSample: 8, ioFlags: DisplayMode.Flag.valid, origin: .hidden
+        ))
+        try Self.stageSetup(at: root, switchTo: Self.native, switchFrom: SharpScalingRecord.SwitchOrigin(asus))
+        let service = FakeDisplayService(displays: [Self.builtIn, asus])
+        let answers = TrialAnswers()
+        answers.keeps = keeps
+        let model = Self.makeModel(service: service, preferences: preferences, errors: errors, root: root, answers: answers)
+        var reconnected = SharpScalingGallery.withSharpModes(asus, sizes: Self.sizes)
+        reconnected.currentModeID = hidden
+        answers.whileAsking = {
+            service.set([Self.builtIn])
+            model.displaysDidChange()
+            service.set([Self.builtIn, reconnected])
+            model.displaysDidChange()
+        }
+        model.apply(modeID: hidden, to: asus.id, needsConfirmation: true)
+        let outcome: TrialOutcome = keeps ? .kept : .switchedBack
+        #expect(answers.outcomes == [outcome])
+        return (model, service, hidden)
+    }
+
+    /// `resolute scaling on --switch`, run again after the reconnect while Resolute was not
+    /// running, made the switch itself, and the person went back since. History, which the
+    /// command shares with the app, says so, and the app doesn't switch again.
+    @Test func leavesASwitchTheCommandLineMadeItself() throws {
+        let saved = Date().addingTimeInterval(-3_600)
+        try Self.stageSetup(at: root, switchTo: Self.native, switchFrom: SharpScalingRecord.SwitchOrigin(Self.asus), saved: saved)
+        let ready = SharpScalingGallery.withSharpModes(Self.asus, sizes: Self.sizes)
+        let sharpNative = try Self.mode(of: ready, width: 2560, pixelWidth: 5120)
+        let support = SupportLocations(root: root.appending(path: "Support", directoryHint: .isDirectory))
+        try HistoryStore(locations: support).append(HistoryEntry(
+            date: saved.addingTimeInterval(600), source: .terminal(app: "Terminal"),
+            change: .mode(.init(display: ready, to: sharpNative)), outcome: .applied
+        ))
+        let service = FakeDisplayService(displays: [Self.builtIn, ready])
+        let model = Self.makeModel(service: service, preferences: preferences, errors: errors, root: root)
+        model.displaysDidChange()
+        #expect(service.changes.isEmpty)
+        #expect(model.historyEntries.count == 1)
     }
 
     @Test func remembersEachSetupItSwitchedFor() {

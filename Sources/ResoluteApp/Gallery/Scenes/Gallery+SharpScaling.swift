@@ -144,8 +144,11 @@ enum SharpScalingGallery {
         var calendar = Calendar.current
         calendar.timeZone = .current
         let saved = calendar.date(bySettingHour: 9, minute: 42, second: 0, of: Date()) ?? Date()
+        let asked = SharpScalingRecord.SwitchOrigin(SampleDisplays.asusPA278QV.display)
         guard let file = try? OverrideStore(locations: .staged(at: root)).editableFile(for: key),
-              let setup = try? SharpScalingSetup(file: file, sizes: designSizes, offered: [], switchTo: switchTo, now: saved),
+              let setup = try? SharpScalingSetup(
+                  file: file, sizes: designSizes, offered: [], switchTo: switchTo, switchFrom: asked, now: saved
+              ),
               let data = try? setup.override.propertyListData()
         else { return }
         let url = OverrideLocations.staged(at: root).userFile(for: key)

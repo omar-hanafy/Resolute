@@ -301,7 +301,7 @@ final class SharpScalingModel {
         }
         let key = OverrideKey(display: display)
         let written = await write(on: display, failureTitle: "The skipped sizes could not be removed") { writer in
-            try await writer.turnOn(for: display, sizes: status.available, switchTo: record.switchTo)
+            try await writer.turnOn(for: display, sizes: status.available, keepingSwitchOf: record)
         }
         guard written else { return false }
         reload()
@@ -375,7 +375,9 @@ final class SharpScalingModel {
 
     /// The switch setup asked for, made once per saved setup when the display offers the
     /// sizes: to the sharp version of the size it had, keeping its refresh rate. When macOS
-    /// skipped that size, the nearest one it offers.
+    /// skipped that size, the nearest one it offers. It goes to the display it was asked for,
+    /// while that display still uses the mode it used then (`SharpScalingSwitch`); once made,
+    /// or left because the person chose another mode since, it is over for that setup.
     private func switchToSharpSizes(on displays: [Display]) {
         guard let app else { return }
         // The coordinator turns switches away while a countdown is up, so this one waits for
@@ -386,37 +388,65 @@ final class SharpScalingModel {
             app.modeChanges.afterSwitch { [weak self] in
                 guard let self, let app = self.app else { return }
                 isSwitchWaiting = false
+                // The countdown may have ended in a mode of the person's choosing.
+                app.refresh()
                 reload(app.displays)
                 switchToSharpSizes(on: app.displays)
             }
             return
         }
         var switched = false
+        var seen: Set<OverrideKey> = []
         for display in displays {
-            guard let status = states[display.id]?.status, status.state == .ready || status.state == .partial,
-                  let record = status.record, let wanted = record.switchTo
-            else { continue }
             let key = OverrideKey(display: display)
-            guard !switchLog.hasSwitched(key, saved: record.saved) else { continue }
-            switchLog.markSwitched(key, saved: record.saved)
-            let size = status.available.contains(wanted)
-                ? wanted
-                : SharpScalingPlan.switchTarget(from: display.currentMode, among: status.available, native: nil)
-            guard let size, let mode = SharpScalingStatus.sharpMode(for: size, on: display, keeping: display.currentMode),
-                  mode.modeID != display.currentModeID
+            // Identical displays share one override file, and so one setup.
+            guard seen.insert(key).inserted,
+                  let record = states[display.id]?.status?.record, record.switchTo != nil,
+                  !switchLog.hasSwitched(key, saved: record.saved)
             else { continue }
-            let previous = display.currentModeID
-            app.apply(mode, to: display, from: .panel)
-            switched = true
-            newlyReady.insert(key)
-            if let previous, app.displays.first(where: { $0.id == display.id })?.currentModeID == mode.modeID {
-                activity = Activity(
-                    displayID: display.id, displayName: display.name, size: size,
-                    modeID: mode.modeID, previousModeID: previous, date: now()
-                )
+            let sharing = displays.filter { OverrideKey(display: $0) == key }.map { shared in
+                SharpScalingSwitch.Candidate(display: shared, isReady: offersSharpSizes(shared))
+            }
+            switch SharpScalingSwitch.decide(for: record, among: sharing, history: app.historyEntries) {
+            case .wait:
+                continue
+            case .leave:
+                switchLog.markSwitched(key, saved: record.saved)
+            case .make(let displayID):
+                switchLog.markSwitched(key, saved: record.saved)
+                guard let chosen = displays.first(where: { $0.id == displayID }) else { continue }
+                if moveToSharpSize(of: record, on: chosen) { switched = true }
             }
         }
         if switched { reload(app.displays) }
+    }
+
+    /// Whether macOS has read `display`'s override and offers sharp sizes for it.
+    private func offersSharpSizes(_ display: Display) -> Bool {
+        let state = states[display.id]?.status?.state
+        return state == .ready || state == .partial
+    }
+
+    /// Moves `display` to the sharp size `record` asked for, or the nearest one macOS offers
+    /// when it skipped that size. Returns whether a switch was made.
+    private func moveToSharpSize(of record: SharpScalingRecord, on display: Display) -> Bool {
+        guard let app, let status = states[display.id]?.status, let wanted = record.switchTo else { return false }
+        let size = status.available.contains(wanted)
+            ? wanted
+            : SharpScalingPlan.switchTarget(from: display.currentMode, among: status.available, native: nil)
+        guard let size, let mode = SharpScalingStatus.sharpMode(for: size, on: display, keeping: display.currentMode),
+              mode.modeID != display.currentModeID
+        else { return false }
+        let previous = display.currentModeID
+        app.apply(mode, to: display, from: .panel)
+        newlyReady.insert(OverrideKey(display: display))
+        if let previous, app.displays.first(where: { $0.id == display.id })?.currentModeID == mode.modeID {
+            activity = Activity(
+                displayID: display.id, displayName: display.name, size: size,
+                modeID: mode.modeID, previousModeID: previous, date: now()
+            )
+        }
+        return true
     }
 
     // MARK: - Types

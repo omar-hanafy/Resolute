@@ -186,6 +186,15 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
 - **One override write at a time.** Custom Resolutions, Picture & Name and Sharp Scaling
   each ask for the administrator password; while one write is under way the others write
   nothing and say why, and quitting is refused.
+- **Sharp Scaling's switch.** "Switch to the sharp … when it's ready" goes on record in the
+  override file with the display it was asked for (its serial number) and the mode that
+  display used. The app makes the switch once the display offers the sizes, on that display
+  and only while it still uses that mode: another listed mode means the person chose since,
+  and the switch is left for good. A hidden mode, on trial or kept until logout, says
+  nothing either way, so the switch waits. Identical displays share one override file; when
+  nothing tells them apart neither is switched, and each page offers the sharp size instead.
+  `resolute scaling on --switch` saves the switch only when macOS can't make it yet; one
+  the command made itself shows in History, which the app reads before making its own.
 - **All Modes and the keyboard.** Choosing a row switches the display, so ↑ and ↓ only
   highlight a row and Return or Space chooses it (`DataTable(choosesWithReturn:)`).
 - **Shortcuts that work from anywhere.** The recorder takes every key while it records, ⌘W

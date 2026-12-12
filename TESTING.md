@@ -84,6 +84,7 @@ The automated tests can't see the screen, so these checks need a person, and som
 - [ ] The monitor's panel card offers Set Up Sharp Scaling…; its × hides the offer for that monitor only.
 - [ ] The setup sheet lists five sizes and what this Mac can draw; Add N Sizes… asks for the password and writes the override with a backup. The page then says it is saved and waits for a reconnect.
 - [ ] After reconnecting, the page says Sharp Scaling is ready (or which sizes macOS skipped), the card shows Larger Text ↔ More Space with the Sharp badge, and with "Switch to the sharp … when it's ready" the monitor switched once, with Undo in the panel.
+- [ ] With that switch asked for, a monitor moved to another resolution before the reconnect stays at it afterwards, and the page offers the sharp size instead. Of two identical monitors, only the one set up from switches.
 - [ ] Remove… (or Undo Setup… before the reconnect) puts the file from before back. `resolute scaling status -d <monitor>` agrees with the page at each step.
 
 ### Settings

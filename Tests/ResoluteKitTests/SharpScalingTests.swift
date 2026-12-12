@@ -397,6 +397,24 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         #expect(shipped.record.original.backupDigest == nil)
     }
 
+    /// What a switch was asked for goes on record with the switch, and not without one.
+    @Test func keepsWhatASwitchWasAskedForOnlyWithTheSwitch() throws {
+        let origin = SharpScalingRecord.SwitchOrigin(SharpFixture.monitor())
+        let native = SharpSize(width: 2560, height: 1440)
+        let asked = try SharpScalingSetup(
+            file: file(SharpFixture.customOverride), sizes: SharpFixture.designSizes, offered: [], switchTo: native,
+            switchFrom: origin, now: SharpFixture.fixedDate
+        )
+        #expect(asked.record.switchTo == native)
+        #expect(asked.record.switchFrom == origin)
+        #expect(try SharpScalingRecord(in: asked.override.readFromFile()) == asked.record)
+        let notAsked = try SharpScalingSetup(
+            file: file(SharpFixture.customOverride), sizes: SharpFixture.designSizes, offered: [], switchTo: nil,
+            switchFrom: origin, now: SharpFixture.fixedDate
+        )
+        #expect(notAsked.record.switchFrom == nil)
+    }
+
     @Test func refusesAnEmptySelection() throws {
         #expect(throws: ResoluteError.self) {
             try SharpScalingSetup(file: file(SharpFixture.customOverride), sizes: [], offered: [], switchTo: nil, now: SharpFixture.fixedDate)
@@ -412,6 +430,7 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         partners: [.standard(width: 3840, height: 2160)],
         offered: [SharpSize(width: 1600, height: 900)],
         switchTo: SharpSize(width: 2560, height: 1440),
+        switchFrom: .init(size: SharpSize(width: 2560, height: 1440), pixels: SharpSize(width: 2560, height: 1440), serialNumber: 4_100_200_300),
         original: .init(source: .installed, backupDigest: "ab12", fingerprint: "cd34")
     )
 
@@ -433,6 +452,46 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         for damaged in damagedRecords {
             var override = SharpFixture.customOverride
             override.otherKeys = PropertyListDictionary([SharpScalingRecord.key: damaged])
+            #expect(throws: ResoluteError.self) { try SharpScalingRecord(in: override) }
+        }
+    }
+
+    /// What a switch was asked for is the display's mode then, at any refresh rate, and its
+    /// serial number; a display whose mode macOS doesn't name has none to record.
+    @Test func recordsTheDisplayAndModeASwitchWasAskedFor() throws {
+        var display = SharpFixture.monitor(current: 4, sharp: SharpFixture.designSizes)
+        display.serialNumber = 77
+        let origin = try #require(SharpScalingRecord.SwitchOrigin(display))
+        #expect(origin == .init(size: SharpSize(width: 1920, height: 1080), pixels: SharpSize(width: 1920, height: 1080), serialNumber: 77))
+        #expect(origin.names(display))
+        var twin = display
+        twin.serialNumber = 78
+        #expect(!origin.names(twin))
+        #expect(origin.isShown(by: TestData.mode(40, 1920, 1080, hz: 50)))
+        // The sharp 1920 × 1080 is another mode, and so is another size.
+        #expect(!origin.isShown(by: TestData.mode(41, 1920, 1080, scale: 2, hz: 60)))
+        #expect(!origin.isShown(by: TestData.mode(42, 2560, 1440, hz: 60)))
+        display.currentModeID = 999
+        #expect(SharpScalingRecord.SwitchOrigin(display) == nil)
+    }
+
+    /// A record that names a switch but not what it was asked for reads as it is; one whose
+    /// note of that is damaged is refused like any other damage.
+    @Test func readsASwitchWithoutWhatItWasAskedFor() throws {
+        var list = record.propertyList
+        list["switchFrom"] = nil
+        var override = SharpFixture.customOverride
+        override.otherKeys = PropertyListDictionary([SharpScalingRecord.key: list])
+        let read = try #require(try SharpScalingRecord(in: override.readFromFile()))
+        #expect(read.switchTo == SharpSize(width: 2560, height: 1440))
+        #expect(read.switchFrom == nil)
+        let damagedOrigins: [Any] = [
+            "2560x1440", ["size": "2560x1440"], ["size": "2560x1440", "pixels": "wide", "serial": 1],
+            ["size": "2560x1440", "pixels": "2560x1440", "serial": -1],
+        ]
+        for damaged in damagedOrigins {
+            list["switchFrom"] = damaged
+            override.otherKeys = PropertyListDictionary([SharpScalingRecord.key: list])
             #expect(throws: ResoluteError.self) { try SharpScalingRecord(in: override) }
         }
     }
@@ -492,6 +551,30 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         #expect(SharpFixture.installedBytes(at: root) == before)
         // The file Sharp Scaling wrote is in the backups too.
         #expect(writer.store.backups(for: SharpFixture.key).count == 2)
+    }
+
+    /// A switch goes on record for the display in the mode it uses when it is asked. Saving
+    /// fewer sizes later keeps it as it was asked, whatever the display uses by then.
+    @Test func recordsWhatASwitchIsAskedForAndKeepsItWhenTheSizesChange() async throws {
+        let root = try SharpFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writer = SharpFixture.writer(at: root)
+        let native = SharpSize(width: 2560, height: 1440)
+        var asked = SharpFixture.monitor(current: 2)
+        asked.serialNumber = 31
+        let setup = try await writer.turnOn(for: asked, sizes: SharpFixture.designSizes, switchTo: native)
+        #expect(setup.record.switchTo == native)
+        #expect(setup.record.switchFrom == .init(size: native, pixels: native, serialNumber: 31))
+        #expect(try writer.setup(for: asked, sizes: SharpFixture.designSizes, switchTo: native).record.switchFrom == setup.record.switchFrom)
+
+        var later = SharpFixture.monitor(current: 4, sharp: Array(SharpFixture.designSizes.prefix(4)))
+        later.serialNumber = 31
+        let fewer = try await writer.turnOn(for: later, sizes: Array(SharpFixture.designSizes.prefix(4)), keepingSwitchOf: setup.record)
+        #expect(fewer.record.sizes == Array(SharpFixture.designSizes.prefix(4)))
+        #expect(fewer.record.switchTo == native)
+        #expect(fewer.record.switchFrom == setup.record.switchFrom)
+        let installed = try #require(try writer.store.installedOverride(for: SharpFixture.key))
+        #expect(try SharpScalingRecord(in: installed) == fewer.record)
     }
 
     @Test func removesAFileItCreated() async throws {

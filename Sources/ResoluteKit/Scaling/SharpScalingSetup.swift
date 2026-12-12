@@ -25,8 +25,13 @@ public struct SharpScalingSetup: Sendable {
     ///   - sizes: the sharp sizes wanted, at least one.
     ///   - offered: those macOS offers now (`SharpScalingStatus.isOffered(_:on:)`).
     ///   - switchTo: the size to switch to once macOS offers it, if asked for.
+    ///   - switchFrom: the display that switch is asked for and the mode it uses, which go on
+    ///     record with it; without them the switch is never made unasked.
     ///   - now: when the sizes are saved.
-    public init(file: OverrideStore.EditableOverride, sizes: [SharpSize], offered: [SharpSize], switchTo: SharpSize?, now: Date) throws {
+    public init(
+        file: OverrideStore.EditableOverride, sizes: [SharpSize], offered: [SharpSize], switchTo: SharpSize?,
+        switchFrom: SharpScalingRecord.SwitchOrigin? = nil, now: Date
+    ) throws {
         let wanted = Set(sizes).sorted()
         guard !wanted.isEmpty else { throw ResoluteError.invalidEntry("Choose at least one sharp size.") }
         let previous = try SharpScalingRecord(in: file.override)
@@ -67,6 +72,7 @@ public struct SharpScalingSetup: Sendable {
             partners: partners,
             offered: wanted.filter { offered.contains($0) },
             switchTo: switchTo,
+            switchFrom: switchTo == nil ? nil : switchFrom,
             original: original
         )
         override = record.written(into: draft.working)

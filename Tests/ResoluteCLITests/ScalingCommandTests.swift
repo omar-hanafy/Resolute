@@ -74,6 +74,11 @@ enum ScalingSample {
         return data
     }
 
+    /// The Sharp Scaling record in the display's installed file, if it has one.
+    func record(_ root: URL) throws -> SharpScalingRecord? {
+        try store(root).installedOverride(for: key).flatMap { try SharpScalingRecord(in: $0) }
+    }
+
     func installedBytes(_ root: URL) -> Data? {
         FileManager.default.contents(atPath: OverrideLocations.staged(at: root).userFile(for: key).path(percentEncoded: false))
     }
@@ -170,8 +175,11 @@ enum ScalingSample {
         #expect(hiDPISizes(installed) == sizes)
         #expect(installed?.resolutions.contains(.standard(width: 2048, height: 1080)) == true)
         let record = try #require(try installed.flatMap { try SharpScalingRecord(in: $0) })
-        // The app switches to the sharp 2560 × 1440 once macOS offers it.
+        // The app switches to the sharp 2560 × 1440 once macOS offers it, if the display
+        // still uses the 2560 × 1440 at 1× it uses now.
         #expect(record.switchTo == SharpSize(width: 2560, height: 1440))
+        #expect(record.switchFrom == SharpScalingRecord.SwitchOrigin(ScalingSample.asus()))
+        #expect(record.switchFrom?.pixels == SharpSize(width: 2560, height: 1440))
         #expect(store(root).backups(for: key).count == 1)
         // Nothing to switch to until the display reconnects.
         #expect(service.changes.isEmpty)
@@ -261,6 +269,23 @@ enum ScalingSample {
         let again = try await scaling(["on", "--switch"], at: staged, service: service).output
         #expect(again.hasSuffix("ASUS PA278QV is already at 2560 × 1440 HiDPI (5120 × 2880 px) @ 60 Hz, mode 109."))
         #expect(service.changes.count == 1)
+    }
+
+    /// A switch the command makes itself is not left on record for the app to make again.
+    @Test func leavesNoSwitchForTheAppWhenItSwitchesRightAway() async throws {
+        let (root, staged) = try staged()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await scaling(["on", "--switch"], at: staged)
+        #expect(try record(root)?.switchTo != nil)
+        // Back from the reconnect with every size; this run keeps two of them and switches.
+        let service = ScalingSample.service(ScalingSample.asus(sharp: sizes))
+        let output = try await scaling(["on", "--switch", "--sizes", "1600x900,2560x1440"], at: staged, service: service).output
+        #expect(output.hasSuffix("ASUS PA278QV: 2560 × 1440 HiDPI (5120 × 2880 px) @ 75 Hz, mode 108"))
+        #expect(service.changes == [FakeDisplays.Change(displayID: 2, modeID: 108, scope: .permanent)])
+        let record = try #require(try record(root))
+        #expect(record.sizes == [sizes[0], sizes[4]])
+        #expect(record.switchTo == nil)
+        #expect(record.switchFrom == nil)
     }
 
     @Test func saysToRunAgainWhenTheSharpSizeIsNotThereYet() async throws {

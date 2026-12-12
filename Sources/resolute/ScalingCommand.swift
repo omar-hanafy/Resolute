@@ -170,8 +170,9 @@ struct TurnOnSharpScaling: AsyncParsableCommand, ContextCommand {
         discussion: """
             Backs up the override file first and keeps its other entries. The sizes appear after the display reconnects \
             or the Mac restarts.
-            With --switch the display moves to the sharp version of its size once macOS offers it: now if it does already, \
-            otherwise the Resolute app switches when the display is back, or run this again then.
+            With --switch the display moves to the sharp version of its size once macOS offers it: now if it does already. \
+            Otherwise the Resolute app switches when the display is back, if it still uses the same resolution then, or run \
+            this again then.
             """
     )
 
@@ -214,13 +215,18 @@ struct TurnOnSharpScaling: AsyncParsableCommand, ContextCommand {
         let switchTo = switchWhenReady
             ? SharpScalingPlan.switchTarget(from: display.currentMode, among: chosen, native: plan.native)
             : nil
+        // A switch macOS can make already is made below, by this command. One it can't make
+        // yet goes on record with the sizes, for the app to make once the display is back.
+        let deferred = switchTo.flatMap { size in
+            SharpScalingStatus.sharpMode(for: size, on: display, keeping: display.currentMode) == nil ? size : nil
+        }
         // Nothing to change needs no administrator rights, so check before asking for them.
-        let preview = try SharpScalingSetup(file: store.editableFile(for: key), sizes: chosen, offered: [], switchTo: switchTo, now: Date())
+        let preview = try SharpScalingSetup(file: store.editableFile(for: key), sizes: chosen, offered: [], switchTo: deferred, now: Date())
         var wrote: SharpScalingSetup?
         if preview.hasChanges {
             let writer = SharpScalingWriter(store: store, installer: try location.installer(in: context))
             let setup = try await location.withLock(in: context) {
-                try await writer.turnOn(for: display, sizes: chosen, switchTo: switchTo)
+                try await writer.turnOn(for: display, sizes: chosen, switchTo: deferred)
             }
             if setup.hasChanges { wrote = setup }
         }
