@@ -243,6 +243,50 @@ final class ObservedChange: @unchecked Sendable {
         #expect(service.changes.count == 1)
     }
 
+    /// A monitor at 144 Hz and 10 bits whose 60 Hz is listed at 8 bits and hidden at 10: the
+    /// hidden mode is the closer one to the mode in use.
+    var monitorWithAHiddenRate: Display {
+        func mode(_ id: Int32, hz: Double, bits: Int, flags: UInt32 = 0x3, origin: DisplayMode.Origin = .system) -> DisplayMode {
+            DisplayMode(
+                modeID: id, width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: hz,
+                bitsPerSample: bits, ioFlags: flags, origin: origin
+            )
+        }
+        return Display(
+            id: 3, name: "Monitor", currentModeID: 1,
+            modes: [mode(1, hz: 144, bits: 10, flags: 0x7), mode(2, hz: 60, bits: 8), mode(90, hz: 60, bits: 10, origin: .hidden)],
+            privateModes: .trusted
+        )
+    }
+
+    /// The panel's cards and the window's Resolution tab list the rates of listed modes, so a
+    /// rate chosen there switches to a listed mode and starts no trial.
+    @Test func switchesToTheListedModeOfARateThePanelLists() throws {
+        let monitor = monitorWithAHiddenRate
+        service.set([builtIn, monitor])
+        model.refresh()
+        #expect(ModeCatalog.refreshOptions(for: monitor, includeHidden: false).map(\.mode.modeID) == [1, 2])
+
+        model.setRefreshRate(60, on: monitor.id)
+        #expect(service.changes == [Change(displayID: monitor.id, modeID: 2, scope: .permanent)])
+        #expect(answers.asked.isEmpty)
+    }
+
+    /// All Resolutions lists hidden modes' rates while it shows hidden modes, and says so
+    /// when a rate is chosen there: the hidden mode is then tried first, as any is.
+    @Test func triesTheHiddenModeOfARateOnlyWhereHiddenModesAreListed() throws {
+        let monitor = monitorWithAHiddenRate
+        service.set([builtIn, monitor])
+        model.refresh()
+        #expect(ModeCatalog.refreshOptions(for: monitor, includeHidden: true).map(\.mode.modeID) == [1, 90])
+
+        model.setRefreshRate(60, on: monitor.id, includeHidden: true)
+        #expect(service.changes == [
+            Change(displayID: monitor.id, modeID: 90, scope: .session), Change(displayID: monitor.id, modeID: 1, scope: .session),
+        ])
+        #expect(answers.asked.count == 1)
+    }
+
     @Test func mirrorsAndStopsMirroring() {
         #expect(model.canMirror)
         #expect(!model.isMirroring)

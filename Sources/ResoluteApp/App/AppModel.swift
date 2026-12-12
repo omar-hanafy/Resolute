@@ -374,10 +374,12 @@ final class AppModel {
 
     /// Switches `displayID` to `rate` at its current resolution, through the mode
     /// `ModeCatalog.refreshOptions` picks for that rate, among listed modes only unless
-    /// `includeHidden`. Nothing happens when the display does not offer the rate there or
-    /// already uses it.
+    /// `includeHidden`. Whoever lists the rates passes what it listed them with, so the mode
+    /// chosen is the one offered: among all modes a hidden one can be the pick for a rate a
+    /// listed mode has too, and it would be tried first. Nothing happens when the display
+    /// does not offer the rate there or already uses it.
     func setRefreshRate(
-        _ rate: Double, on displayID: CGDirectDisplayID, from source: HistoryEntry.Source = .panel, includeHidden: Bool = true
+        _ rate: Double, on displayID: CGDirectDisplayID, from source: HistoryEntry.Source = .panel, includeHidden: Bool = false
     ) {
         guard let display = displays.first(where: { $0.id == displayID }),
               let option = Self.refreshOption(rate, of: display, includeHidden: includeHidden),
