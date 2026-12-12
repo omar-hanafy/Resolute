@@ -814,6 +814,43 @@ import Testing
         #expect(plain.status != 0 && plain.output.isEmpty, "\(plain.output)")
     }
 
+    /// macOS 15 has `diskutil image create from` too, but without `--volumeName`: the release
+    /// script made no disk image there. Such a diskutil is passed over for hdiutil.
+    @Test func usesDiskutilForDiskImagesOnlyWhereItTakesTheOptions() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func chosen(createUsage: String, attachUsage: String, helpStatus: Int = 0) throws -> String {
+            let tools = folder.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            let diskutil = """
+                #!/bin/bash
+                case "$*" in
+                  "image create from --help") echo 'USAGE: diskutil image create from \(createUsage) <source> <destination>'; exit \(helpStatus) ;;
+                  "image attach --help") echo 'USAGE: diskutil image attach \(attachUsage) <image-url>'; exit \(helpStatus) ;;
+                  *) exit 64 ;;
+                esac
+                """
+            let tool = tools.appending(path: "diskutil")
+            try diskutil.write(to: tool, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+            let command = "PATH=\(Self.shellQuote(tools.path)):\"$PATH\"; if has_diskutil_image; then echo diskutil; else echo hdiutil; fi"
+            return try Self.runLibrary(command, in: folder).output
+        }
+        let attach = "[--readOnly] [--nobrowse] [--mountPoint <mountPoint>]"
+        // macOS 26 and later.
+        let current = try chosen(createUsage: "[--format <format>] [--volumeName <volumeName>]", attachUsage: attach)
+        #expect(current == "diskutil\n")
+        // macOS 15.
+        let older = try chosen(createUsage: "[--encrypt] [--format <format>]", attachUsage: attach)
+        #expect(older == "hdiutil\n")
+        let withoutMountPoint = try chosen(createUsage: "[--format <format>] [--volumeName <volumeName>]", attachUsage: "[--readOnly]")
+        #expect(withoutMountPoint == "hdiutil\n")
+        // Before `diskutil image`.
+        let none = try chosen(createUsage: "", attachUsage: "", helpStatus: 1)
+        #expect(none == "hdiutil\n")
+    }
+
     // MARK: - What a release asks of its checkout
 
     private static func temporaryFolder() throws -> URL {

@@ -269,10 +269,16 @@ verify_notarized_app() {
   return 1
 }
 
-# True when this macOS has `diskutil image`, which takes over from hdiutil's create and
-# attach verbs: macOS 27 says those are deprecated each time they run.
+# True when this macOS has a `diskutil image` that takes what is asked of it here. It takes
+# over from hdiutil's create and attach verbs, which macOS 27 says are deprecated each time
+# they run. macOS 15 has the verbs too, but its `create from` cannot name the volume, so
+# there hdiutil still makes and opens the image.
 has_diskutil_image() {
-  diskutil image create from --help >/dev/null 2>&1
+  local create attach
+  create="$(diskutil image create from --help 2>&1)" || return 1
+  attach="$(diskutil image attach --help 2>&1)" || return 1
+  [[ "$create" == *"--volumeName"* && "$create" == *"--format"* ]] || return 1
+  [[ "$attach" == *"--readOnly"* && "$attach" == *"--nobrowse"* && "$attach" == *"--mountPoint"* ]]
 }
 
 # Makes the compressed, read-only disk image $3 from folder $2, with $1 as its volume's name.
