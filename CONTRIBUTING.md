@@ -10,10 +10,13 @@ Use macOS 14 or later and Xcode 16 or later with Swift 6.0 or later. Local valid
 make build
 make test
 make lint        # requires ShellCheck on PATH
-make app         # builds an ad hoc signed arm64 app in dist/
+make app         # builds an ad hoc signed arm64 app in dist/, with the hardened runtime
+make package     # packages it as a ZIP and a DMG, to check the packaging
 ```
 
 `make test` runs the library, design system, CLI and app tests. Live display mutations are opt-in. `make live-test` briefly switches the main display and restores it; use `RESOLUTE_LIVE_DISPLAY=<display-name> make live-test` to target another display. Run it locally while able to inspect and recover the screen. See [TESTING.md](TESTING.md) for optional scale/hidden-mode probes and manual checks. Keep manual checks unmarked when they have not actually been run.
+
+`Scripts/ci-checks.sh` holds the checks CI makes on the built app; each says what it expects. `bundle`, `diagnostics`, `packages` and `gallery <folder>` run anywhere after `make app`. `overrides` and `launch` run only on a hosted runner, since one writes to `/Library` as root and the other starts and quits Resolute; `RESOLUTE_CI_ROOT=<folder> Scripts/ci-checks.sh overrides` runs the override round trip on a staged copy instead, without sudo.
 
 ## Propose a change
 

@@ -18,15 +18,26 @@
 - The panel shows the latest change made from the command line, with Undo. Notify me when an agent changes a display, off by default, posts a notification with Undo for each change an agent made.
 - `make gallery` (`Scripts/render-gallery.sh`) renders every scene of the design system and the app, in Light and Dark, for comparing with the design.
 
+### Fixed
+
+- Displays whose override macOS ships as a hard link of another file (59 on macOS 27: TVs, some EIZO monitors and many Apple displays) can be edited again. Custom Resolutions, Sharp Scaling and `resolute overrides add`, `remove` and `show` failed for them with "not a regular file with a single link", and `resolute doctor` reported a problem. Broken since 0.3.0.
+- A very large width typed or pasted into Add Resolution for a square or portrait aspect ratio no longer quits the app.
+- Closing the terminal window during the Keep prompt of `resolute set --allow-hidden` puts the previous mode back. The command used to end while writing to the closed terminal and left the hidden mode until logout. So did `resolute set … 2>&1 | tee log` when Ctrl-C took `tee` first.
+- Logging out, restarting or shutting down is no longer held up by the question about a revert that still waits for its display.
+- `Scripts/install.sh` and `Scripts/uninstall.sh` read `APP_DIR` and `BIN_DIR` the same way, relative paths and trailing slashes included, so uninstall removes the link install made.
+
 ### Changed
 
 - The menu bar icon opens a panel instead of a menu: a card for each display with its picture, five sizes from Larger Text to More Space that switch in one click, and its refresh rates. All Resolutions lists every mode under HiDPI and Low Resolution (1×), with Show Hidden Modes for the modes macOS doesn't list. Mirrored displays share a card. Right-click or Control-click opens the classic menu.
 - The Keep/Revert question appears on the display being tried and names the mode it switches back to. The menu bar icon turns orange and counts down with it, and a notice says "Switched back" or "Kept" afterwards. A display that goes dark during a trial shows Waiting on its card, with Stop Waiting.
 - A kept hidden mode lasts until logout, from the app and the command line alike.
+- A command an agent runs keeps a hidden mode only through the app's dialog on the display. Without the app it changes nothing; it used to ask in its terminal, where the agent could answer.
 - Custom Resolutions is a tab on the display's page instead of a window of its own, and one Save writes the custom resolutions, the picture and the name.
 - ⌘Q closes the window while one is open. Quit Resolute in the panel, or ⌃⌥⌘Q, quits.
 - Launch at Login and Show low-resolution (1×) modes moved from the menu to Settings › General.
 - Release builds are signed with a Developer ID certificate and notarized by Apple. The disk image itself is not signed.
+- Every build is signed with the hardened runtime, also the ad hoc ones `make app` and `make install` make. `make release` refuses a checkout that is not clean, pushed and a full clone, and prints the command for a draft release pinned to the commit it built; `make package` only packages, as CI does.
+- `Scripts/uninstall.sh` says that presets and History stay in `~/Library/Application Support/Resolute`, and how to remove them.
 
 ## 0.3.0 — 2026-09-25
 

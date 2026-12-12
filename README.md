@@ -45,9 +45,9 @@ make install
 
 `make install` builds `dist/Resolute.app` (Apple silicon, signed ad hoc), stages the complete copy before replacing the installed app in `/Applications`, links the `resolute` command into `/usr/local/bin` when that folder is writable, and opens the app. An unrelated command or link is preserved. `make app` only builds; the results are in `dist/`. `UNIVERSAL=1 make app` optionally includes Intel.
 
-The source build uses an **ad hoc signature for local use**. It is not Developer ID signed or notarized. If `/Applications` is not writable, build with `make app` and run `open dist/Resolute.app`; the CLI is available as `dist/resolute`. A per-user installation is also possible with `RESOLUTE_APP_DIR="$HOME/Applications" RESOLUTE_BIN_DIR="$HOME/.local/bin" make install` (create the CLI directory and add it to `PATH` first). Use the same directory settings when uninstalling.
+The source build uses an **ad hoc signature for local use**, with the hardened runtime as a release has. It is not Developer ID signed or notarized. A shallow clone or a source archive builds as build 1, since the build number counts commits. If `/Applications` is not writable, build with `make app` and run `open dist/Resolute.app`; the CLI is available as `dist/resolute`. A per-user installation is also possible with `RESOLUTE_APP_DIR="$HOME/Applications" RESOLUTE_BIN_DIR="$HOME/.local/bin" make install` (create the CLI directory and add it to `PATH` first). Use the same directory settings when uninstalling.
 
-Maintainers can run `make release` to produce ZIP/DMG archives, `SHA256SUMS` and release notes in `dist/`; this does not publish a GitHub release. `SIGN_IDENTITY` selects a signing identity (default `-`, ad hoc). A Developer ID Application identity plus `NOTARY_PROFILE` enables submission to Apple, stapling the app, rebuilding the ZIP, and notarizing/stapling the DMG. That route, with an identity in the keychain and `notarytool`, has not been run; local packaging success does not establish Gatekeeper acceptance.
+Maintainers run `make release` to produce the ZIP and DMG, `SHA256SUMS` and release notes in `dist/`. It is a real release: it stops before building unless `CHANGELOG.md` has a section for the version and the checkout is a full clone with everything committed and pushed, and it ends by printing the `gh release create … --draft --target <commit>` command for a draft pinned to the commit it built. It publishes nothing itself. `XCODE_TEAM=<team id> make release` signs with the team's Developer ID certificate and has Apple notarize the app, both through the account signed in to Xcode; this is how 0.4.0 is made. If Apple takes longer than the wait, `RESUME=1` with the same team takes it up again without building or uploading anew. `SIGN_IDENTITY` with `NOTARY_PROFILE` (an identity in the keychain and `notarytool`) is the other route; it has not been run. `make package` (`DRY_RUN=1 Scripts/release.sh`) only packages an ad hoc build to check the packaging, as CI does.
 
 If you used RDM, quit it and remove it from System Settings › General › Login Items. Resolute reads the override files RDM wrote.
 
@@ -171,7 +171,8 @@ make test        # unit tests (Swift Testing): the library, the design system, t
 make lint        # shellcheck on the scripts
 make live-test   # also switches the main display's refresh rate for a moment and back
 make app         # dist/Resolute.app and dist/resolute
-make release     # dist/Resolute-<version>.zip, .dmg and SHA256SUMS
+make package     # dist/Resolute-<version>.zip, .dmg and SHA256SUMS from an ad hoc build, to check the packaging
+make release     # the same as a release: needs a clean, pushed checkout; see Build from source
 make gallery     # every design-system and app scene as pictures in .build/gallery
 make assets      # embeds the artwork in Design/ again after a Figma export
 make icon        # regenerates Resources/AppIcon.icns
@@ -179,7 +180,7 @@ make icon        # regenerates Resources/AppIcon.icns
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers changes and bug reports. [TESTING.md](TESTING.md) lists the checks that need a person and a screen. [The production review](docs/production-readiness.md) records the current evidence and remaining release gates. [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
-On every push to `main` and every pull request, CI (`.github/workflows/ci.yml`) lints the scripts and the workflow, then builds, runs the tests and packages the app on Apple silicon with Xcode 16.0 on macOS 15, Xcode 26.6 on macOS 26 and Xcode 27.0 on GitHub's Xcode 27 image. It runs only while the repo is public; while it's private, a run only happens when a maintainer starts one by hand. No job runs macOS 14.
+On every push to `main` and every pull request, CI (`.github/workflows/ci.yml`) lints the scripts and the workflow, then builds, runs the tests and packages the app on Apple silicon with Xcode 16.0 on macOS 15, Xcode 26.6 on macOS 26 and Xcode 27.0 on GitHub's Xcode 27 image. On each it then checks the built app (`Scripts/ci-checks.sh`): its seal, hardened runtime and contents, its command-line switches, a dry-run ZIP and DMG, `resolute overrides` writing, backing up, restoring and removing an override in `/Library` as root for a display nobody has, launching and quitting the app, and a render of the app's scenes kept as an artifact. It runs only while the repo is public; while it's private, a run only happens when a maintainer starts one by hand. No job runs macOS 14.
 
 `Resolute.app/Contents/MacOS/Resolute --dump-menu` prints the menu as it would appear, and `--render-editor file.png` captures the Custom Resolutions window without showing it (the terminal needs the Screen Recording permission). `Scripts/render-gallery.sh <folder>` draws every scene of the design gallery with sample displays, in Light and Dark; the pictures in `docs/images` are its `displays.custom-resolutions.saved` scene.
 
