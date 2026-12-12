@@ -43,7 +43,7 @@ struct PresetsPage: View {
             Button("Rename") { page.commitRename() }
             Button("Cancel", role: .cancel) { page.renaming = nil }
         } message: {
-            Text("The name shows in the panel and in resolute preset apply <name>.")
+            Text("The name shows in the panel and in \(Self.applyCommand).")
         }
         .confirmationDialog(
             "Delete “\(page.deleting?.name ?? "")”?", isPresented: isPresent($page.deleting), presenting: page.deleting
@@ -97,8 +97,13 @@ struct PresetsPage: View {
         Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
     }
 
+    /// The command that applies a preset, as the page's text names it. No-break spaces join
+    /// its words, so a line never ends inside the command: at the window's own width
+    /// "<name>." wrapped onto a line by itself.
+    static let applyCommand = "resolute preset apply <name>".replacingOccurrences(of: " ", with: "\u{00A0}")
+
     static let description = "A preset remembers the mode of every display. Apply one from the panel, the Dock, "
-        + "its shortcut, or resolute preset apply <name>."
+        + "its shortcut, or \(applyCommand)."
 }
 
 /// The popover Set Shortcut… opens on a card: the recorder, already recording.

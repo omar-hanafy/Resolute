@@ -34,6 +34,19 @@ import Testing
         try #require(page.presets.first { $0.name == name })
     }
 
+    /// The page names the command that applies a preset. A line must not end inside it: at
+    /// the window's own width "<name>." wrapped onto a line by itself. The words are the
+    /// same as before, joined by no-break spaces.
+    @Test func keepsTheApplyCommandOnOneLine() {
+        let command = "resolute\u{A0}preset\u{A0}apply\u{A0}<name>"
+        #expect(PresetsPage.applyCommand == command)
+        #expect(PresetsPage.description.hasSuffix("its shortcut, or \(command)."))
+        let words = "A preset remembers the mode of every display. Apply one from the panel, the Dock, "
+            + "its shortcut, or resolute preset apply <name>."
+        let shown = PresetsPage.description.replacingOccurrences(of: "\u{A0}", with: " ")
+        #expect(shown == words)
+    }
+
     @Test func listsThePresetsInTheirSavedOrderWithTheActiveOne() throws {
         #expect(page.presets.map(\.name) == ["Coding", "Presenting", "Gaming"])
         #expect(page.presets.map(page.isActive) == [true, false, false])
