@@ -42,6 +42,8 @@ final class AgentRequests {
     var isCommandOnTrial: Bool { isAsking || server?.isHeldByCommand == true }
 
     @ObservationIgnored private let socket: URL
+    /// How long a command may hold its connection; tests on a slow machine give more.
+    @ObservationIgnored private let limits: AgentChannelServer.Limits
     @ObservationIgnored private let trialSeconds: @MainActor () -> Int
     @ObservationIgnored private let allowsHiddenModes: @MainActor () -> Bool
     @ObservationIgnored private let isAppTrialUp: @MainActor () -> Bool
@@ -95,7 +97,8 @@ final class AgentRequests {
         present: @escaping @MainActor (TrialDialogModel) -> @MainActor () -> Void = { TrialDialog.present($0) },
         showOutcome: @escaping @MainActor (TrialOutcome, TrialQuestion) -> Void = { TrialNotice.show($0, $1) },
         restore: @escaping @MainActor (ConfirmHiddenModeRequest, @escaping @MainActor () -> Void) -> Void = { _, done in done() },
-        clock: @escaping @MainActor () -> @MainActor () -> Date = { TrialClock.monotonic() }
+        clock: @escaping @MainActor () -> @MainActor () -> Date = { TrialClock.monotonic() },
+        limits: AgentChannelServer.Limits = AgentChannelServer.Limits()
     ) {
         self.socket = socket
         self.trialSeconds = trialSeconds
@@ -106,6 +109,7 @@ final class AgentRequests {
         self.showOutcome = showOutcome
         self.restore = restore
         self.clock = clock
+        self.limits = limits
     }
 
     /// The app's requests, at the model's socket, with its trial length.
@@ -150,6 +154,7 @@ final class AgentRequests {
             trialSeconds: { lock.withLock { $0 } },
             refusal: { allowance.withLock { $0 } ? nil : Refusal.notAllowed },
             busy: { restores.withLock { $0 } > 0 ? AgentChannel.Busy.finishing : busy.withLock { $0 } },
+            limits: limits,
             handler: { [weak self] request in
                 let arrived = ContinuousClock.now
                 guard let self else { return .reverted(because: Refusal.quitting) }

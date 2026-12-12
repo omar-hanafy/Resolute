@@ -37,7 +37,9 @@ final class FakeTrialScreen {
                 self.restored.append(request)
                 if self.holdsRestores { self.restoresHeld.append(done) } else { done() }
             },
-            clock: { clock.read }
+            clock: { clock.read },
+            // A shared runner can stop the tests for longer than a command gets to ask.
+            limits: AgentChannelServer.Limits(askWindow: .seconds(300), settleWindow: .seconds(300))
         )
     }
 
