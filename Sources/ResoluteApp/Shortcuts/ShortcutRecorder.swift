@@ -11,7 +11,8 @@ import SwiftUI
 /// Command becomes the shortcut, Esc cancels and Delete clears. A shortcut the panel or
 /// another preset has is refused with a line that says which. While it records, the
 /// shortcuts that work from anywhere are paused, so pressing one records it instead of
-/// running it.
+/// running it. Recording also ends, without a new shortcut, when its window closes or
+/// another window or app takes the keyboard, so the shortcuts are never left paused.
 struct ShortcutRecorder: View {
     @Binding var shortcut: KeyShortcut?
     /// How the shortcut is drawn at rest.
@@ -84,15 +85,6 @@ struct ShortcutRecorder: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.updatesFrequently)
             }
-        }
-        .onChange(of: isRecording) { _, recording in
-            ShortcutRecording.post(recording ? ShortcutRecording.didBegin : ShortcutRecording.didEnd)
-        }
-        .onAppear {
-            if isRecording { ShortcutRecording.post(ShortcutRecording.didBegin) }
-        }
-        .onDisappear {
-            if isRecording { ShortcutRecording.post(ShortcutRecording.didEnd) }
         }
     }
 
@@ -174,6 +166,22 @@ enum ShortcutRecording {
     static func post(_ name: Notification.Name, center: NotificationCenter = .default) {
         center.post(name: name, object: nil)
     }
+
+    /// One recorder's hold on the shortcuts that work from anywhere: they are paused from the
+    /// moment it is made until it is let go. Whoever records keeps it, so a recorder that
+    /// goes away while it records lets go too, and the shortcuts can't stay paused.
+    final class Hold {
+        private let center: NotificationCenter
+
+        init(center: NotificationCenter = .default) {
+            self.center = center
+            ShortcutRecording.post(ShortcutRecording.didBegin, center: center)
+        }
+
+        deinit {
+            ShortcutRecording.post(ShortcutRecording.didEnd, center: center)
+        }
+    }
 }
 
 /// The view that takes the keyboard while the recorder records: every key goes to it,
@@ -207,15 +215,64 @@ private struct KeyCatcher: NSViewRepresentable {
             view.window?.makeFirstResponder(nil)
         }
     }
+
+    /// SwiftUI took the recorder away, as when its popover closes.
+    static func dismantleNSView(_ view: KeyCatcherView, coordinator: ()) {
+        view.isActive = false
+    }
 }
 
 final class KeyCatcherView: NSView {
-    var isActive = false
+    /// Whether the recorder records. While it does, the shortcuts that work from anywhere
+    /// are paused.
+    var isActive = false {
+        didSet {
+            guard isActive != oldValue else { return }
+            hold = isActive ? ShortcutRecording.Hold(center: recordingCenter) : nil
+        }
+    }
     var onKey: ((UInt16, NSEvent.ModifierFlags) -> Void)?
     var onModifiers: ((NSEvent.ModifierFlags) -> Void)?
+    /// Told when recording ends because the view, or its window, lost the keyboard.
     var onResign: (() -> Void)?
 
+    private let recordingCenter: NotificationCenter
+    private var hold: ShortcutRecording.Hold?
+    private var windowTokens: [NotificationToken] = []
+
+    /// `recordingCenter` is told while the view records; tests use their own.
+    init(recordingCenter: NotificationCenter = .default) {
+        self.recordingCenter = recordingCenter
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
     override var acceptsFirstResponder: Bool { isActive }
+
+    /// A window that closes keeps its views and their first responder, and so does one that
+    /// another window or app takes the keyboard from, so the window says when recording ends.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowTokens = []
+        guard let window else { return }
+        windowTokens = [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification].map { name in
+            NotificationToken(center: .default, name: name, object: window) { [weak self] in
+                self?.stopRecording()
+            }
+        }
+    }
+
+    /// Ends recording because the window closed or lost the keyboard, as Esc does.
+    private func stopRecording() {
+        guard isActive else { return }
+        isActive = false
+        onResign?()
+        if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+    }
 
     override func keyDown(with event: NSEvent) {
         guard isActive else { return super.keyDown(with: event) }

@@ -66,6 +66,7 @@ The automated tests can't see the screen, so these checks need a person, and som
 
 - [ ] Presets: New Preset from Current Setup, Apply, Rename…, Delete… and a shortcut that applies the preset from anywhere. With a display in a kept hidden mode, New Preset from Current Setup (panel and window) saves the other displays and says which one was left out, as `resolute preset save` warns. `resolute preset list` shows the same presets. After `resolute preset delete <name>`, the deleted preset's shortcut applies nothing and says why.
 - [ ] History lists switches from the panel, the window, the classic menu, the Dock, Terminal and agents, with who asked; Undo puts back what a change replaced; `resolute history` agrees.
+- [ ] While a shortcut recorder records (Settings › General › Open the panel, or a preset's Set Shortcut…), closing the window or switching to another app ends recording, and ⌃⌥R opens the panel again at once. Reopened, the recorder is at rest.
 
 ### Shortcuts and Spotlight (the app built by `Scripts/build-app.sh`, in /Applications)
 
