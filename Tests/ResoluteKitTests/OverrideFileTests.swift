@@ -339,6 +339,59 @@ import Testing
         #expect(override.productName == "Color LCD")
     }
 
+    /// macOS ships identical overrides as hard links of one file, 59 of them on macOS 27:
+    /// TVs, Apple's own displays and more. Editing starts from one like from any other file
+    /// Apple ships.
+    @Test func readsApplesFileWhenItHasSeveralLinks() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OverrideStore(locations: .staged(at: root))
+        let display = OverrideKey(vendorID: 0x610, productID: 0xA007)
+        let sibling = OverrideKey(vendorID: 0x610, productID: 0xA008)
+        let data = try PropertyListSerialization.data(fromPropertyList: ["DisplayProductName": "Apple's"], format: .xml, options: 0)
+        try write(String(decoding: data, as: UTF8.self), to: store.locations.systemFile(for: display))
+        try FileManager.default.linkItem(at: store.locations.systemFile(for: display), to: store.locations.systemFile(for: sibling))
+        for key in [display, sibling] {
+            #expect(try store.systemOverride(for: key)?.productName == "Apple's")
+            let file = try store.editableFile(for: key)
+            #expect(file.source == .system)
+            #expect(file.installedState == .absent)
+            #expect(file.override.productName == "Apple's")
+            #expect(file.override.key == key)
+        }
+    }
+
+    /// Under the user root the rule stays: the privileged script refuses to replace, back up
+    /// or remove a file with a second name, so nothing is offered for editing that could
+    /// not be saved.
+    @Test func leavesAnInstalledFileWithSeveralLinksAlone() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OverrideStore(locations: .staged(at: root))
+        let url = store.locations.userFile(for: key)
+        try write(rdmOverrideXML, to: url)
+        try FileManager.default.linkItem(at: url, to: root.appending(path: "another name"))
+        let expected = ResoluteError.overrideUnreadable(
+            path: url.path(percentEncoded: false), reason: "it is not a regular file with a single link"
+        )
+        #expect(throws: expected) { try store.installedOverride(for: key) }
+        #expect(throws: expected) { try store.installedState(for: key) }
+        #expect(throws: expected) { try store.editableFile(for: key) }
+    }
+
+    /// What is not a file is refused in Apple's folder too, without waiting on it.
+    @Test func refusesWhatIsNotAFileInApplesFolder() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OverrideStore(locations: .staged(at: root))
+        let url = store.locations.systemFile(for: key)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #expect(mkfifo(url.path(percentEncoded: false), 0o600) == 0)
+        let expected = ResoluteError.overrideUnreadable(path: url.path(percentEncoded: false), reason: "it is not a regular file")
+        #expect(throws: expected) { try store.systemOverride(for: key) }
+        #expect(throws: expected) { try store.editableFile(for: key) }
+    }
+
     @Test func reportsUnreadableFiles() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -496,6 +496,26 @@ extension DisplayOverride {
         #expect(throws: ResoluteError.self) { try store.restorableContents(of: backup) }
     }
 
+    /// A restore writes a backup's bytes back as root, so a backup with a second name is
+    /// not read: the bytes could be another file's.
+    @Test func refusesABackupWithSeveralLinks() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let locations = OverrideLocations.staged(at: root)
+        let file = locations.backupFolder(for: key).appending(path: "\(key.productFileName)-20260921-141320.plist")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try DisplayOverride(key: key, productName: "Kept").propertyListData().write(to: file)
+        let store = OverrideStore(locations: locations)
+        let backup = try #require(store.backups(for: key).first)
+        #expect(try store.contents(of: backup).override.productName == "Kept")
+        try FileManager.default.linkItem(at: file, to: root.appending(path: "another name"))
+        let expected = ResoluteError.overrideUnreadable(
+            path: file.path(percentEncoded: false), reason: "it is not a regular file with a single link"
+        )
+        #expect(throws: expected) { try store.restorableContents(of: backup) }
+        #expect(throws: expected) { try store.contents(of: backup) }
+    }
+
     @Test func refusesUserOwnedPathsWhenTheWriterIsPrivileged() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

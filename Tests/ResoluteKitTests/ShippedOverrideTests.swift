@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import ResoluteKit
 
-/// Every override file macOS ships, read and written back: the ground truth for the
-/// override format, checked again on each new macOS release.
+/// Every override file macOS ships, read as editing reads it and written back: the ground
+/// truth for the override format, checked again on each new macOS release.
 @Suite struct ShippedOverrideTests {
     static let root = OverrideLocations.standard.systemRoot
 
@@ -20,14 +20,32 @@ import Testing
         }
     }
 
+    /// A store that reads Apple's real files and finds nothing installed, as on a Mac where
+    /// no override was ever written.
+    static func storeWithNothingInstalled(in folder: URL) -> OverrideStore {
+        OverrideStore(locations: OverrideLocations(
+            userRoot: folder.appending(path: "Overrides", directoryHint: .isDirectory),
+            systemRoot: root,
+            backupRoot: folder.appending(path: "Backups", directoryHint: .isDirectory)
+        ))
+    }
+
+    /// Read through the store, the way the app and the command line start an edit: a file
+    /// the store turns away is a display nobody can add a resolution to.
     @Test(.enabled(if: FileManager.default.fileExists(atPath: root.path(percentEncoded: false)), "no override files on this system"))
     func writesBackEveryFileMacOSShipsUnchanged() throws {
+        let folder = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = Self.storeWithNothingInstalled(in: folder)
         var checked = 0, withResolutions = 0, lists = 0
         for (key, url) in Self.shippedFiles() {
             let data = try Data(contentsOf: url)
             let override: DisplayOverride
             do {
-                override = try DisplayOverride(key: key, propertyList: data)
+                let file = try store.editableFile(for: key)
+                #expect(file.source == .system, "\(key.relativePath)")
+                #expect(file.installedState == .absent, "\(key.relativePath)")
+                override = file.override
             } catch ResoluteError.overrideUnreadable(_, let reason) where reason.hasPrefix("it holds several overrides") {
                 lists += 1
                 continue
@@ -44,6 +62,7 @@ import Testing
             if original[DisplayOverride.resolutionsKey] != nil { withResolutions += 1 }
         }
         // macOS 27 ships 451 files: 449 dictionaries, 251 of them with resolutions, and 2 lists.
+        // 59 of the dictionaries are hard links of one another, which the store has to read too.
         #expect(checked > 100)
         #expect(withResolutions > 50)
         #expect(lists <= 5)

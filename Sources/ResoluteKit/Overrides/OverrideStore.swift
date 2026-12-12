@@ -81,8 +81,10 @@ public struct OverrideStore: Sendable {
         try read(locations.userFile(for: key), key: key)
     }
 
+    /// The override macOS ships for `key`, which may have several names: Apple's folder
+    /// holds identical overrides as hard links of one file.
     public func systemOverride(for key: OverrideKey) throws -> DisplayOverride? {
-        try read(locations.systemFile(for: key), key: key)
+        try read(locations.systemFile(for: key), key: key, allowingSeveralLinks: true)
     }
 
     /// What the installed file holds now, for a change based on it (see `OverrideInstaller`).
@@ -214,7 +216,19 @@ public struct OverrideStore: Sendable {
 
     /// Open without following the final link or blocking on a FIFO, then inspect the
     /// descriptor used for the read so a replaced directory entry cannot bypass it.
-    private func regularContents(of url: URL, followingLinks: Bool = false) throws -> Data? {
+    ///
+    /// An installed override and a backup must have one name only. Those are the files the
+    /// privileged script backs up, replaces, removes and puts back, and it turns one with a
+    /// second name away (`safe_file`): copied as root, its bytes could be another file's. So
+    /// such a file is not read here either, and nothing is offered for editing or restoring
+    /// that could not be saved.
+    ///
+    /// `allowingSeveralLinks` is for the file macOS ships, and only for it. That folder is on
+    /// the sealed system volume, where nothing can give a file another name, and Apple ships
+    /// identical overrides as hard links of one another (59 on macOS 27). Nothing copies
+    /// such a file as root either: it is only read, and an edit saves new bytes, written
+    /// from what was read, under the user root.
+    private func regularContents(of url: URL, followingLinks: Bool = false, allowingSeveralLinks: Bool = false) throws -> Data? {
         let path = url.path(percentEncoded: false)
         let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followingLinks ? 0 : O_NOFOLLOW))
         guard descriptor >= 0 else {
@@ -225,7 +239,11 @@ public struct OverrideStore: Sendable {
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
-        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            let reason = allowingSeveralLinks ? "it is not a regular file" : "it is not a regular file with a single link"
+            throw ResoluteError.overrideUnreadable(path: path, reason: reason)
+        }
+        guard allowingSeveralLinks || info.st_nlink == 1 else {
             throw ResoluteError.overrideUnreadable(path: path, reason: "it is not a regular file with a single link")
         }
         return try handle.readToEnd() ?? Data()
@@ -233,12 +251,12 @@ public struct OverrideStore: Sendable {
 
     // MARK: - Reading
 
-    private func read(_ url: URL, key: OverrideKey) throws -> DisplayOverride? {
-        try contents(of: url).map { try parse($0, key: key, at: url) }
+    private func read(_ url: URL, key: OverrideKey, allowingSeveralLinks: Bool = false) throws -> DisplayOverride? {
+        try contents(of: url, allowingSeveralLinks: allowingSeveralLinks).map { try parse($0, key: key, at: url) }
     }
 
     /// The bytes at `url`, or nil when nothing is there.
-    private func contents(of url: URL) throws -> Data? {
+    private func contents(of url: URL, allowingSeveralLinks: Bool = false) throws -> Data? {
         let path = url.path(percentEncoded: false)
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) else { return nil }
@@ -246,7 +264,7 @@ public struct OverrideStore: Sendable {
             throw ResoluteError.overrideUnreadable(path: path, reason: "it is a folder, not a file")
         }
         do {
-            return try regularContents(of: url, followingLinks: true)
+            return try regularContents(of: url, followingLinks: true, allowingSeveralLinks: allowingSeveralLinks)
         } catch let error as ResoluteError {
             throw error
         } catch {
