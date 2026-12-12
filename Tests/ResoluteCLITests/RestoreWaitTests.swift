@@ -406,10 +406,23 @@ final class ReconnectingDisplays: DisplayControlling, @unchecked Sendable {
         #expect(SetCommand.askToKeep(isTerminal: false) == .revert)
     }
 
+    /// How long a test waits for a signal it sent its own process. A signal sent to the
+    /// process is taken by whichever thread runs next, which a busy Mac can put off, and one
+    /// taken after the test stopped catching it would end the whole test run. The wait ends
+    /// as soon as the signal is caught.
+    static let longEnoughForTheSignal: TimeInterval = 60
+
+    /// Sends this thread `number`, so its handler has run by the time this returns. For a
+    /// test that goes on at once, without waiting to see the signal caught: sent to the
+    /// process instead, it could be taken after the command stopped catching it.
+    static func signalThisThread(_ number: Int32) {
+        pthread_kill(pthread_self(), number)
+    }
+
     @Test(arguments: [SIGTERM, SIGHUP]) func terminationSignalsReachRecovery(number: Int32) {
         let event = Interrupts.process.catchingControlC {
             kill(getpid(), number)
-            return Interrupts.process.wait(2)
+            return Interrupts.process.wait(Self.longEnoughForTheSignal)
         }
         #expect(event == .interrupted)
     }
@@ -439,7 +452,7 @@ final class ReconnectingDisplays: DisplayControlling, @unchecked Sendable {
     @Test func catchesTheSignalWhileATrialIsUnderWay() {
         let caught = Interrupts.process.catchingControlC { () -> Interrupts.Event in
             kill(getpid(), SIGINT)
-            return Interrupts.process.wait(2)
+            return Interrupts.process.wait(Self.longEnoughForTheSignal)
         }
         #expect(caught == .interrupted)
     }
@@ -469,7 +482,7 @@ final class ReconnectingDisplays: DisplayControlling, @unchecked Sendable {
         context.interrupts = .process
         context.confirmHiddenMode = {
             close(terminal.window)
-            kill(getpid(), SIGHUP)
+            Self.signalThisThread(SIGHUP)
             return SetCommand.askToKeep(
                 seconds: 5, input: terminal.descriptor, output: terminal.descriptor, isTerminal: true, interrupts: .process
             )
@@ -497,7 +510,7 @@ final class ReconnectingDisplays: DisplayControlling, @unchecked Sendable {
         context.interrupts = .process
         context.confirmHiddenMode = {
             close(tee)
-            kill(getpid(), SIGINT)
+            Self.signalThisThread(SIGINT)
             return SetCommand.askToKeep(seconds: 5, input: input, output: prompt, isTerminal: true, interrupts: .process)
         }
         let result = await ResoluteCommand.execute(["set", "--mode-id", "90", "--allow-hidden", "-d", "dell"], in: context)
