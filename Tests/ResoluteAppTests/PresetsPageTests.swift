@@ -73,6 +73,18 @@ import Testing
         #expect(page.isActive(try preset("Desk")))
     }
 
+    /// The page says which display a new preset left out, then asks for the preset's name.
+    @Test func saysWhichDisplayANewPresetLeftOutBeforeAskingForItsName() throws {
+        let dell = FakeDisplayService.dell
+        let hidden = try #require(dell.modes.first { $0.origin == .hidden })
+        try service.apply(modeID: hidden.modeID, to: dell.id, scope: .session)
+
+        page.newPresetFromCurrentSetup()
+        #expect(errors.titles == ["“New Preset” was saved without DELL U2723QE"])
+        #expect(page.renaming?.name == "New Preset")
+        #expect(page.renaming?.displays.map(\.display.name) == ["Built-in Retina Display"])
+    }
+
     @Test func renamesKeepingThePresetsPlaceAndShortcut() throws {
         let coding = try preset("Coding")
         page.beginRename(coding)

@@ -40,13 +40,7 @@ private struct PanelCardsPage: View {
                     MainRunLoop.perform { model.applyPreset(preset, from: .panel) }
                 }
             },
-            saveCurrentSetup: {
-                do {
-                    try model.saveCurrentSetupAsPreset()
-                } catch {
-                    model.showError(error, "The preset could not be saved")
-                }
-            }
+            saveCurrentSetup: { model.newPresetFromCurrentSetup() }
         )
         if let activity = model.sharpScaling.activity {
             // A sharp size Resolute switched to once the display reconnected (Figma 60:873).

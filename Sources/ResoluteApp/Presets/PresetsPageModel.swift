@@ -42,12 +42,8 @@ final class PresetsPageModel {
     /// New Preset from Current Setup: saves the displays as they are now as "New Preset"
     /// (or "New Preset 2", …), then asks for its name.
     func newPresetFromCurrentSetup() {
-        do {
-            let preset = try app.saveCurrentSetupAsPreset()
-            beginRename(preset)
-        } catch {
-            app.showError(error, "The preset could not be saved")
-        }
+        guard let preset = app.newPresetFromCurrentSetup() else { return }
+        beginRename(preset)
     }
 
     func beginRename(_ preset: Preset) {
