@@ -119,6 +119,26 @@ import Testing
         #expect(chosen == ["30 Hz"])
     }
 
+    /// A display kept in a hidden mode shows a size the panel's lists leave out, so none of
+    /// the pop-up's choices is selected. A pop-up without a selected item draws an empty
+    /// button; it reads "Other" instead, and choosing Other changes nothing.
+    @Test func aPopUpWithNothingSelectedReadsOther() {
+        var chosen: [String] = []
+        let none = PanelPopUp(title: "Resolution", choices: ["2560 × 1440", "1920 × 1080"].map { title in
+            PanelChoice(title) { chosen.append(title) }
+        })
+        #expect(none.showsOther)
+        #expect(none.selection.wrappedValue == nil)
+        #expect(PanelPopUp.otherTitle == "Other")
+        none.selection.wrappedValue = nil
+        #expect(chosen.isEmpty)
+        none.selection.wrappedValue = 1
+        #expect(chosen == ["1920 × 1080"])
+        // With a choice in use, or nothing to choose from, there is no Other.
+        #expect(!PanelPopUp(title: "Resolution", choices: [PanelChoice("2560 × 1440", isSelected: true) {}]).showsOther)
+        #expect(!PanelPopUp(title: "Resolution", choices: []).showsOther)
+    }
+
     @Test func presetsThatDontFitWrapToAnotherLine() {
         let three = fittingSize(PresetsRow(["Coding", "Presenting", "Gaming"].map { PanelChoice($0) {} }) {})
         let many = fittingSize(PresetsRow((1...9).map { PanelChoice("Preset \($0)") {} }) {})
