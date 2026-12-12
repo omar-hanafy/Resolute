@@ -85,8 +85,14 @@ public struct AgentChannelClient: Sendable {
         }
     }
 
-    /// Sends `request` and returns it open, for the answer to be awaited.
+    /// Sends `request` and returns it open, for the answer to be awaited. The answer owns
+    /// the connection: closing it tells the app the trial is over.
     public func ask(_ request: ConfirmHiddenModeRequest) throws -> PendingAnswer {
+        PendingAnswer(descriptor: try send(request), heldBy: nil)
+    }
+
+    /// Sends `request` on a new connection, which the caller owns.
+    fileprivate func send(_ request: ConfirmHiddenModeRequest) throws -> Int32 {
         try request.validate()
         let deadline = ContinuousClock.now + responseTimeout
         let descriptor = try connect(until: deadline)
@@ -100,7 +106,7 @@ public struct AgentChannelClient: Sendable {
             Asked Resolute to confirm mode \(request.modeID) on \(request.display.name, privacy: .public) \
             for \(request.requester.name, privacy: .public)
             """)
-        return PendingAnswer(descriptor: descriptor)
+        return descriptor
     }
 
     /// Connects, and checks that the app runs as the person whose folder holds the socket.
@@ -158,7 +164,10 @@ public struct AgentChannelClient: Sendable {
 }
 
 /// The app's `ready`, and the connection it came on. The command switches, then asks on
-/// it; closing it without asking tells the app that no question is coming.
+/// it, and keeps it until its trial is over: the mode kept, or the previous one back. Only
+/// then does it `close()`, which is what lets the app tell the next command `ready`; closed
+/// earlier, that command could switch from the mode still on trial and put it back later.
+/// Closing it without asking tells the app that no question is coming.
 public final class Greeting {
     public let ready: AgentChannel.Ready
     public let client: AgentChannelClient
@@ -176,25 +185,27 @@ public final class Greeting {
 
     /// Sends `request` and returns it open, for the answer to be awaited. An app that has
     /// let go of the connection meanwhile, because the switch took longer than it waits,
-    /// is asked on a new one.
+    /// is asked on a new one. Either way the connection stays the greeting's, open after the
+    /// answer too, until `close()`.
     public func ask(_ request: ConfirmHiddenModeRequest) throws -> PendingAnswer {
         try request.validate()
         guard let descriptor, !UnixSocket.isClosedByPeer(descriptor) else {
             close()
-            return try client.ask(request)
+            let descriptor = try client.send(request)
+            self.descriptor = descriptor
+            return PendingAnswer(descriptor: descriptor, heldBy: self)
         }
-        self.descriptor = nil
         do {
             try AgentChannelClient.send(.confirmHiddenMode(request), on: descriptor, until: .now + client.responseTimeout)
         } catch {
-            Darwin.close(descriptor)
+            close()
             throw error
         }
         AgentChannel.log.notice("""
             Asked Resolute to confirm mode \(request.modeID) on \(request.display.name, privacy: .public) \
             for \(request.requester.name, privacy: .public)
             """)
-        return PendingAnswer(descriptor: descriptor)
+        return PendingAnswer(descriptor: descriptor, heldBy: self)
     }
 
     public func close() {
@@ -205,8 +216,9 @@ public final class Greeting {
 }
 
 /// A request the app is answering. Poll `fileDescriptor` and call `readAnswer()` when it is
-/// readable, or call `waitForAnswer(until:)`. Closing it, or dismissing it, closes the
-/// app's dialog if it is still up.
+/// readable, or call `waitForAnswer(until:)`. Dismissing it closes the app's dialog if it is
+/// still up; so does closing it when it owns its connection. One asked through a `Greeting`
+/// leaves the connection to the greeting, which closes it when the trial is over.
 public final class PendingAnswer {
     public enum Progress: Equatable, Sendable {
         /// Nothing complete has arrived yet.
@@ -218,13 +230,17 @@ public final class PendingAnswer {
 
     /// Readable once the app answers or closes the connection. Valid until `close()`.
     public let fileDescriptor: Int32
+    /// The greeting whose connection this is, kept so the connection lasts as long as the
+    /// answer is in use; nil when the connection is this answer's own.
+    private let greeting: Greeting?
     private var buffer = LineBuffer()
     private var isOpen = true
     /// The answer or failure, once there is one.
     private var outcome: Progress?
 
-    init(descriptor: Int32) {
+    init(descriptor: Int32, heldBy greeting: Greeting?) {
         fileDescriptor = descriptor
+        self.greeting = greeting
     }
 
     deinit {
@@ -275,8 +291,8 @@ public final class PendingAnswer {
         }
     }
 
-    /// Tells the app the answer is no longer needed, so it closes its dialog, and closes
-    /// the connection. The caller puts the previous mode back.
+    /// Tells the app the answer is no longer needed, so it closes its dialog, and stops
+    /// reading. The caller puts the previous mode back.
     public func dismiss(_ reason: AgentChannel.DismissReason) {
         guard isOpen else { return }
         if outcome == nil, let line = try? AgentChannel.line(AgentChannel.CommandMessage.dismiss(reason)) {
@@ -287,9 +303,10 @@ public final class PendingAnswer {
         close()
     }
 
+    /// Stops reading, and closes the connection when it is this answer's own.
     public func close() {
         guard isOpen else { return }
         isOpen = false
-        Darwin.close(fileDescriptor)
+        if greeting == nil { Darwin.close(fileDescriptor) }
     }
 }

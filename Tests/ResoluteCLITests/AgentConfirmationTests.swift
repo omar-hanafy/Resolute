@@ -1,4 +1,5 @@
 import ArgumentParser
+import CoreGraphics
 import Darwin
 import Foundation
 import ResoluteKit
@@ -340,6 +341,67 @@ import Testing
         #expect(app.log.requests.count == 1)
     }
 
+    /// The first command's person answers Revert, and that command then puts the previous
+    /// mode back. A second command that says hello meanwhile used to hear ready: it took
+    /// the first one's mode on trial for the mode to go back to, and put it back later,
+    /// so the display ended in a hidden mode nobody kept. Now it is told busy until the
+    /// first command's trial is over, and the app is free again after.
+    @Test func aSecondCommandChangesNothingWhileTheFirstPutsItsModeBack() async throws {
+        let displays = FakeDisplays([Sample.monitor])
+        // The first command's revert, to mode 1, waits here for the test.
+        let service = PausingDisplays(displays, before: 1)
+        let app = try FakeApp { _ in .revertedByPerson }
+        defer { app.close() }
+        async let firstResult = run(
+            ["set", "--mode-id", "91", "--allow-hidden", "-d", "dell"], in: context(Transcript(), on: service, app: app.client)
+        )
+        #expect(await eventually { service.isPaused })
+        let second = await run(
+            ["set", "--mode-id", "90", "--allow-hidden", "-d", "dell"], in: context(Transcript(), on: displays, app: app.client)
+        )
+        #expect(second.code == 1)
+        #expect(second.message == "Error: \(AgentChannel.Busy.finishing) No display settings changed.")
+        #expect(displays.changes == [.init(displayID: 2, modeID: 91, scope: .session)])
+        service.goOn()
+        #expect(await firstResult.code == 0)
+        #expect(displays.changes == [
+            .init(displayID: 2, modeID: 91, scope: .session), .init(displayID: 2, modeID: 1, scope: .session),
+        ])
+        let client = app.client
+        #expect(await eventually {
+            if case .ready = client.checkApp() { return true }
+            return false
+        })
+    }
+
+    /// So it is after Ctrl-C: the command dismissed its request, and its revert is still to come.
+    @Test func aSecondCommandChangesNothingWhileAnInterruptedOnePutsItsModeBack() async throws {
+        let displays = FakeDisplays([Sample.monitor])
+        let service = PausingDisplays(displays, before: 1)
+        let app = try FakeApp { _ in
+            try? await Task.sleep(for: .seconds(60))
+            return .noAnswer(after: 15)
+        }
+        defer { app.close() }
+        var firstContext = context(Transcript(), on: service, app: app.client)
+        let interrupts = Interrupts()
+        firstContext.interrupts = interrupts
+        async let firstResult = run(["set", "--mode-id", "91", "--allow-hidden", "-d", "dell"], in: firstContext)
+        #expect(await eventually { app.log.requests.count == 1 })
+        interrupts.interrupt()
+        #expect(await eventually { service.isPaused })
+        let second = await run(
+            ["set", "--mode-id", "90", "--allow-hidden", "-d", "dell"], in: context(Transcript(), on: displays, app: app.client)
+        )
+        #expect(second.code == 1)
+        #expect(second.message == "Error: \(AgentChannel.Busy.finishing) No display settings changed.")
+        service.goOn()
+        #expect(await firstResult.code == 0)
+        #expect(displays.changes == [
+            .init(displayID: 2, modeID: 91, scope: .session), .init(displayID: 2, modeID: 1, scope: .session),
+        ])
+    }
+
     /// A command whose switch fails never asks. It lets go of the app as it ends, so the
     /// next command is not kept waiting.
     @Test func letsGoOfTheAppWhenTheSwitchFails() async throws {
@@ -540,6 +602,40 @@ private final class Recorder<Value: Sendable>: @unchecked Sendable {
 
     func record(_ value: Value) {
         lock.withLock { recorded.append(value) }
+    }
+}
+
+/// Displays whose switch to one mode waits until the test lets it go on, so a test can look
+/// at what holds while a command is putting a mode back. It goes on by itself after 30 s.
+private final class PausingDisplays: DisplayControlling, @unchecked Sendable {
+    private let base: FakeDisplays
+    private let pausedMode: Int32
+    private let lock = NSLock()
+    private var paused = false
+    private let resume = DispatchSemaphore(value: 0)
+
+    init(_ base: FakeDisplays, before modeID: Int32) {
+        self.base = base
+        pausedMode = modeID
+    }
+
+    /// Whether the switch to the mode was reached.
+    var isPaused: Bool { lock.withLock { paused } }
+
+    func goOn() {
+        resume.signal()
+    }
+
+    func displays() -> [Display] { base.displays() }
+    func currentModeID(of displayID: CGDirectDisplayID) -> Int32? { base.currentModeID(of: displayID) }
+    func setMirroring(_ enabled: Bool) throws { try base.setMirroring(enabled) }
+
+    func apply(modeID: Int32, to displayID: CGDirectDisplayID, scope: ConfigurationScope) throws {
+        if modeID == pausedMode {
+            lock.withLock { paused = true }
+            _ = resume.wait(timeout: .now() + 30)
+        }
+        try base.apply(modeID: modeID, to: displayID, scope: scope)
     }
 }
 

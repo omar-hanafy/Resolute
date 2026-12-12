@@ -12,7 +12,9 @@ import os
 /// or has closed the connection, any other command that says hello is told the app is busy
 /// and changes nothing, as it is while a Keep/Revert question is up. `confirmHiddenMode` is
 /// answered once a person decides or the trial runs out; until then the command may send
-/// `dismiss` on the same connection, and the app closes its dialog. Only the person who
+/// `dismiss` on the same connection, and the app closes its dialog. After the answer or the
+/// dismissal the command keeps the connection until its trial is over, the previous mode put
+/// back when it was not kept, and closes it then: that is when the next command may start. Only the person who
 /// owns the support folder can connect: the folder is private, the socket is 0600 and each
 /// side checks the other's user ID.
 public enum AgentChannel {
@@ -34,6 +36,9 @@ public enum AgentChannel {
         public static let asking = "Resolute is already asking about another display setting. Try again once that is answered."
         /// Another command heard `ready` and has yet to ask.
         public static let aboutToAsk = "Resolute is about to ask about another display setting. Try again once that is answered."
+        /// Another command has its answer and is still ending its trial, or the app is ending
+        /// one for a command that went away.
+        public static let finishing = "Another command’s display setting is still being put back. Try again in a moment."
     }
 
     /// Why the command no longer needs an answer.

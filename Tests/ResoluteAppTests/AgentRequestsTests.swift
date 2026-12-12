@@ -17,6 +17,9 @@ final class FakeTrialScreen {
     var isAppSwitching = false
     var allowsHiddenModes = true
     var trialSeconds = 15
+    /// Whether a restore stays under way until the test ends it, as a real switch takes time.
+    var holdsRestores = false
+    var restoresHeld: [@MainActor () -> Void] = []
 
     func requests(socket: URL = URL(filePath: "/tmp/unused.sock"), clock: TrialTestClock) -> AgentRequests {
         AgentRequests(
@@ -30,7 +33,10 @@ final class FakeTrialScreen {
                 return { self.closed += 1 }
             },
             showOutcome: { self.outcomes.append(($0, $1)) },
-            restore: { self.restored.append($0) },
+            restore: { request, done in
+                self.restored.append(request)
+                if self.holdsRestores { self.restoresHeld.append(done) } else { done() }
+            },
             clock: { clock.read }
         )
     }
@@ -641,6 +647,90 @@ final class FakeTrialScreen {
         #expect(await progress.value == .answered(.revertedByPerson))
     }
 
+    /// A command killed while its dialog is up leaves its mode for the app to put back.
+    /// Until the app has, a command that says hello is told busy: let in, it would take the
+    /// mode on trial for the one to go back to.
+    @Test func isBusyForACommandUntilAVanishedOnesModeIsBack() async throws {
+        let folder = try agentSocketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = folder.appending(path: "agent.sock")
+        screen.holdsRestores = true
+        let requests = screen.requests(socket: socket, clock: clock)
+        requests.start()
+        defer { requests.stop() }
+        let client = AgentChannelClient(socket: socket)
+        let request = request
+        let step = Step()
+        let whenGone = Task.detached { () -> AgentChannelClient.AppStatus in
+            let greeting = client.greet().greeting
+            let pending = try? greeting?.ask(request)
+            step.wait(for: 1)
+            // Killed: its connection closes without a word.
+            pending?.close()
+            greeting?.close()
+            var status = client.checkApp()
+            // The close is read on the server's queue; until then the question is up.
+            let deadline = ContinuousClock.now + .seconds(30)
+            while status == .busy(AgentChannel.Busy.asking), ContinuousClock.now < deadline {
+                usleep(2_000)
+                status = client.checkApp()
+            }
+            return status
+        }
+        _ = try await screen.dialog()
+        step.reach(1)
+        #expect(await whenGone.value == .busy(AgentChannel.Busy.finishing))
+        for _ in 0..<6_000 where screen.restored.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(screen.restored == [request])
+        #expect(await onOwnThread { client.checkApp() } == .busy(AgentChannel.Busy.finishing))
+        // The mode is back.
+        screen.restoresHeld.removeFirst()()
+        let after = await onOwnThread { client.checkApp() }
+        #expect(after == .ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15)))
+    }
+
+    /// A command's trial is under way from its hello until it lets go of the app, not only
+    /// while its question is up: it switches before it asks, and puts the previous mode back
+    /// after the answer. The app starts no trial of its own in between.
+    @Test func knowsACommandsTrialIsUnderWayFromItsHelloUntilItLetsGo() async throws {
+        let folder = try agentSocketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = folder.appending(path: "agent.sock")
+        let requests = screen.requests(socket: socket, clock: clock)
+        requests.start()
+        defer { requests.stop() }
+        #expect(!requests.isCommandOnTrial)
+        let client = AgentChannelClient(socket: socket)
+        let request = request
+        let step = Step()
+        let command = Task.detached { () -> PendingAnswer.Progress in
+            let greeting = client.greet().greeting
+            step.reach(1)
+            step.wait(for: 2)
+            let answer = (try? greeting?.ask(request))?.waitForAnswer(until: .now + .seconds(30)) ?? .failed(.closedWithoutAnswer)
+            step.reach(3)
+            step.wait(for: 4)
+            greeting?.close()
+            return answer
+        }
+        await step.reached(1)
+        // Switching: nothing is asked yet.
+        #expect(!requests.isAsking)
+        #expect(requests.isCommandOnTrial)
+        step.reach(2)
+        let dialog = try await screen.dialog()
+        #expect(requests.isCommandOnTrial)
+        dialog.revert()
+        await step.reached(3)
+        // Answered: the command is putting the previous mode back.
+        #expect(!requests.isAsking)
+        #expect(requests.isCommandOnTrial)
+        step.reach(4)
+        #expect(await command.value == .answered(.revertedByPerson))
+        for _ in 0..<6_000 where requests.isCommandOnTrial { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!requests.isCommandOnTrial)
+    }
+
     /// The app's own trial holds the main thread from its switch until its question is
     /// answered, so no observer gets a turn in between: a command that says hello then must
     /// be told already, and the app is free again once the trial is over.
@@ -730,6 +820,31 @@ final class IgnoringDisplays: DisplayControlling, @unchecked Sendable {
     func apply(modeID: Int32, to displayID: CGDirectDisplayID, scope: ConfigurationScope) throws {
         guard !ignored.contains(modeID) else { return }
         try base.apply(modeID: modeID, to: displayID, scope: scope)
+    }
+}
+
+/// How far a test and the command it plays on another thread have come, for each to wait
+/// for the other. A wait gives up after 30 seconds.
+private final class Step: Sendable {
+    private let reachedStep = OSAllocatedUnfairLock(initialState: 0)
+
+    func reach(_ step: Int) {
+        reachedStep.withLock { $0 = max($0, step) }
+    }
+
+    private func has(_ step: Int) -> Bool {
+        reachedStep.withLock { $0 >= step }
+    }
+
+    /// Waits on this thread.
+    func wait(for step: Int) {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !has(step), ContinuousClock.now < deadline { usleep(2_000) }
+    }
+
+    func reached(_ step: Int) async {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !has(step), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
     }
 }
 

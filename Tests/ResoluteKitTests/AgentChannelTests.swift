@@ -349,6 +349,100 @@ import Testing
         #expect(seen.late == .answered(.keptByPerson))
     }
 
+    /// A command that has its answer still has to put the previous mode back. Until it lets
+    /// go of its connection, another command that says hello is told the app is busy: let
+    /// in, it would take the mode on trial for the one to go back to.
+    @Test func keepsOthersAwayUntilAnAnsweredCommandLetsGo() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = ServerLog()
+        let server = log.server(at: socket(in: folder)) { _ in .revertedByPerson }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let request = request
+        let ready = AgentChannelClient.AppStatus.ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15))
+        let seen = await onOwnThread { () -> [AgentChannelClient.AppStatus] in
+            let greeting = client.greet().greeting
+            let answer = (try? greeting?.ask(request))?.waitForAnswer(until: .now + .seconds(30))
+            guard answer == .answered(.revertedByPerson) else { return [] }
+            let whileEnding = client.checkApp()
+            let isHeld = server.isHeldByCommand
+            greeting?.close()
+            var after = client.checkApp()
+            _ = blockUntil {
+                if after != ready { after = client.checkApp() }
+                return after == ready
+            }
+            return [whileEnding, isHeld ? .busy("held") : .notRunning, after]
+        }
+        #expect(seen == [.busy(AgentChannel.Busy.finishing), .busy("held"), ready])
+        #expect(!server.isHeldByCommand)
+    }
+
+    /// So it is after a command dismissed its request, on Ctrl-C or when its wait ran out:
+    /// its revert is still to come.
+    @Test func keepsOthersAwayUntilACommandThatDismissedLetsGo() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = ServerLog()
+        let server = log.server(at: socket(in: folder)) { _ in
+            try? await Task.sleep(for: .seconds(60))
+            return .noAnswer(after: 15)
+        }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let request = request
+        let ready = AgentChannelClient.AppStatus.ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15))
+        let seen = await onOwnThread { () -> [AgentChannelClient.AppStatus] in
+            let greeting = client.greet().greeting
+            guard let pending = try? greeting?.ask(request), blockUntil({ log.requests.count == 1 }) else { return [] }
+            pending.dismiss(.interrupted)
+            var whileEnding = client.checkApp()
+            // The dismissal is read on the server's queue; until then the question is up.
+            _ = blockUntil {
+                if whileEnding == .busy(AgentChannel.Busy.asking) { whileEnding = client.checkApp() }
+                return whileEnding != .busy(AgentChannel.Busy.asking)
+            }
+            greeting?.close()
+            var after = client.checkApp()
+            _ = blockUntil {
+                if after != ready { after = client.checkApp() }
+                return after == ready
+            }
+            return [whileEnding, after]
+        }
+        #expect(seen == [.busy(AgentChannel.Busy.finishing), ready])
+        #expect(log.abandonments == [.dismissed(.interrupted)])
+    }
+
+    /// A command that hangs after its answer can't keep the others away for good.
+    @Test func letsGoOfAnAnsweredCommandThatNeverEnds() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = ServerLog()
+        let server = log.server(at: socket(in: folder), limits: .init(settleWindow: .milliseconds(50))) { _ in .revertedByPerson }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let request = request
+        let ready = AgentChannelClient.AppStatus.ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15))
+        let after = await onOwnThread { () -> AgentChannelClient.AppStatus in
+            let greeting = client.greet().greeting
+            _ = (try? greeting?.ask(request))?.waitForAnswer(until: .now + .seconds(30))
+            var after = client.checkApp()
+            _ = blockUntil {
+                if after != ready { after = client.checkApp() }
+                return after == ready
+            }
+            // Held to here, so only the app's own limit can have let go.
+            withExtendedLifetime(greeting) {}
+            return after
+        }
+        #expect(after == ready)
+    }
+
     @Test func readsTheAppsReasonForNotBeingReady() {
         #expect(AgentChannelClient.status(for: .init(.refused, "Not from the command line.")) == .refused("Not from the command line."))
         #expect(AgentChannelClient.status(for: .init(.busy, "Try again shortly.")) == .busy("Try again shortly."))

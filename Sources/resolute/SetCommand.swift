@@ -127,6 +127,11 @@ struct SetCommand: ParsableCommand, ContextCommand {
         // A person keeps a hidden mode: at the display when the app is there to ask, else in
         // this terminal. With nobody to ask, nothing changes.
         let asker = mode.origin == .hidden ? try Self.asker(in: context) : nil
+        // The app is let go of only once the trial is over, the previous mode back when it
+        // was not kept: until then it tells no other command it may switch.
+        defer {
+            if case .app(let greeting) = asker { greeting.close() }
+        }
         // Hidden modes are tried for the session, and a person keeps one until logout at
         // most; --session only limits how long a listed mode lasts.
         let trial = session || mode.origin == .hidden
@@ -455,11 +460,9 @@ extension SetCommand {
     static func askApp(_ greeting: Greeting, _ request: ConfirmHiddenModeRequest, in context: CommandContext) -> Answer {
         let app = greeting.client
         let noAnswer = "no answer in \(request.trialSeconds) s"
-        // Ctrl-C during the switch: the mode goes back without a dialog.
-        guard context.interrupts.wait(0) != .interrupted else {
-            greeting.close()
-            return .reverted("interrupted")
-        }
+        // Ctrl-C during the switch: the mode goes back without a dialog. The app is let go
+        // of after that, with the trial.
+        guard context.interrupts.wait(0) != .interrupted else { return .reverted("interrupted") }
         let pending: PendingAnswer
         do {
             pending = try greeting.ask(request)

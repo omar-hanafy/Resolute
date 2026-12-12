@@ -157,13 +157,15 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
 - **Agents.** `resolute set --allow-hidden` asks the app over the agent channel; the app shows
   the trial dialog naming the agent, and only a person can keep. Settings › Command Line &
   Agents › Don't allow turns the command away at `hello`, before anything changes, and turns
-  a request away too. While a request's dialog is up, the app starts no trial of its own
+  a request away too. While a command's trial is under way, the app starts no trial of its own
   (an Undo that needs one says so), and the other way round. A command switches before it
   asks, so `hello` also turns it away, as busy, while any Keep/Revert question is up or on
   its way: another command's, the app's own, or a switch the app is making. A command that
-  heard `ready` keeps its connection until it asks, and no other command hears `ready`
-  meanwhile. Otherwise the second mode would go over the one being asked about, and its
-  revert would put back a mode nobody kept. A command killed with its dialog up has its previous mode put
+  heard `ready` keeps its connection through its whole trial: while it switches, while it
+  is asked about, and after the answer until its previous mode is back when it was not
+  kept. No other command hears `ready` meanwhile, nor while the app is still putting a
+  killed command's mode back, and the app starts no trial of its own. Otherwise the second
+  mode would go over the one on trial, and its revert would put back a mode nobody kept. A command killed with its dialog up has its previous mode put
   back for the session, as its own revert would: else the display's default mode, never the
   mode on trial, and a display that is away is waited for as the app's own trials are.
   History says how its trial ended.

@@ -7,7 +7,8 @@ import Foundation
 ///
 /// A command switches after `ready` and asks only then, so `ready` is said to one command at
 /// a time: while a request is being answered, while a command that heard `ready` still holds
-/// its connection without having asked, and while `busy` gives a reason of the app's own,
+/// its connection without having asked, while an answered command still holds it because it
+/// is putting the previous mode back, and while `busy` gives a reason of the app's own,
 /// `hello` is answered busy and the command changes nothing. Otherwise its mode would go
 /// over the one being asked about, and its revert would put back a mode nobody kept.
 ///
@@ -18,8 +19,8 @@ import Foundation
 /// a word (`.disconnected`) puts nothing back, so the app may restore the previous mode.
 ///
 /// The server's state lives on one serial queue, which makes it safe to share between
-/// threads; `abandoned` is called on that queue. `start()`, `stop()` and `isListening` wait
-/// for the queue, so none of them may be called from `abandoned`.
+/// threads; `abandoned` is called on that queue. `start()`, `stop()`, `isListening` and
+/// `isHeldByCommand` wait for the queue, so none of them may be called from `abandoned`.
 public final class AgentChannelServer: @unchecked Sendable {
     public typealias Handler = @Sendable (ConfirmHiddenModeRequest) async -> ConfirmHiddenModeResponse
     public typealias AbandonmentHandler = @Sendable (ConfirmHiddenModeRequest, AgentChannel.Abandonment) -> Void
@@ -37,15 +38,22 @@ public final class AgentChannelServer: @unchecked Sendable {
         /// switch takes a second or two; past this the connection is closed, so a command
         /// that hangs can't keep others away, and one that asks late asks on a new one.
         public var askWindow: Duration
+        /// How long a command that has its answer, or dismissed its request, may hold its
+        /// connection while it ends its trial: putting the previous mode back takes a second
+        /// or two, longer when the display went away and is waited for. The command closes
+        /// the connection when it is done; past this the app closes it, so a command that
+        /// hangs can't keep others away.
+        public var settleWindow: Duration
 
         public init(
             requestTimeout: Duration = .seconds(5), maximumConnections: Int = 8, answerGrace: Duration = .seconds(30),
-            askWindow: Duration = .seconds(10)
+            askWindow: Duration = .seconds(10), settleWindow: Duration = .seconds(60)
         ) {
             self.requestTimeout = requestTimeout
             self.maximumConnections = maximumConnections
             self.answerGrace = answerGrace
             self.askWindow = askWindow
+            self.settleWindow = settleWindow
         }
     }
 
@@ -56,6 +64,9 @@ public final class AgentChannelServer: @unchecked Sendable {
             /// Heard `ready`: the command is switching and asks next, on this connection.
             case greeted
             case answering(ConfirmHiddenModeRequest, Task<Void, Never>)
+            /// Answered, or dismissed by its command: the command is ending its trial, and
+            /// closes the connection once the display shows what it will keep.
+            case settling
         }
 
         let descriptor: Int32
@@ -129,6 +140,18 @@ public final class AgentChannelServer: @unchecked Sendable {
 
     public var isListening: Bool {
         queue.sync { listener != nil }
+    }
+
+    /// Whether a command holds a connection for a trial of its own: it heard `ready` and is
+    /// switching, its question is up, or it is ending its trial. The app starts no trial of
+    /// its own meanwhile, as no other command does. Waits for the queue, like `isListening`.
+    public var isHeldByCommand: Bool {
+        queue.sync {
+            connections.values.contains { connection in
+                if case .awaitingRequest = connection.state { return false }
+                return true
+            }
+        }
     }
 
     /// Starts listening. The socket's folder is made private (0700) and the socket the
@@ -365,15 +388,31 @@ public final class AgentChannelServer: @unchecked Sendable {
                 abandonment = .disconnected
             }
             task.cancel()
-            finish(id)
-            let why = switch abandonment {
-            case .dismissed(let reason): "dismissed, \(reason.rawValue)"
-            case .disconnected: "the command disconnected"
+            let why: String
+            switch abandonment {
+            case .dismissed(let reason):
+                why = "dismissed, \(reason.rawValue)"
+                // The command puts the previous mode back now, and says when it has.
+                settle(id)
+            case .disconnected:
+                why = "the command disconnected"
+                finish(id)
             }
             AgentChannel.log.notice("""
                 The request for \(request.display.name, privacy: .public) ended without an answer: \(why, privacy: .public)
                 """)
             abandoned?(request, abandonment)
+            // The command may have closed the connection right behind its dismissal.
+            if connections[id] != nil, !isOpen { process(id, isOpen: isOpen) }
+        case .settling:
+            // Nothing more is asked or answered here: only the connection's end matters.
+            while true {
+                switch connection.buffer.next() {
+                case .line: continue
+                case .tooLong: return finish(id)
+                case .incomplete: return isOpen ? () : finish(id)
+                }
+            }
         }
     }
 
@@ -450,15 +489,18 @@ public final class AgentChannelServer: @unchecked Sendable {
     private func whyBusy(besides id: Int) -> String? {
         var isAnswering = false
         var isAboutToAsk = false
+        var isSettling = false
         for (other, connection) in connections where other != id {
             switch connection.state {
             case .answering: isAnswering = true
             case .greeted: isAboutToAsk = true
+            case .settling: isSettling = true
             case .awaitingRequest: break
             }
         }
         if isAnswering { return AgentChannel.Busy.asking }
         if isAboutToAsk { return AgentChannel.Busy.aboutToAsk }
+        if isSettling { return AgentChannel.Busy.finishing }
         return busy()
     }
 
@@ -470,7 +512,21 @@ public final class AgentChannelServer: @unchecked Sendable {
             \(response.reason.map { ": " + $0 } ?? "", privacy: .public)
             """)
         reply(.answer(response), to: connection.descriptor)
-        finish(id)
+        settle(id)
+    }
+
+    /// Keeps connection `id` while its command ends its trial: the command has its answer,
+    /// or dismissed its request, and a revert is still to come. Until the command closes
+    /// the connection, or `settleWindow` passes, no other command hears `ready`: its switch
+    /// would start from the mode on trial, and its revert would put that mode back.
+    private func settle(_ id: Int) {
+        guard let connection = connections[id] else { return }
+        connection.state = .settling
+        connection.timer?.cancel()
+        connection.timer = schedule(after: limits.settleWindow) { [weak self] in
+            guard case .settling? = self?.connections[id]?.state else { return }
+            self?.finish(id)
+        }
     }
 
     /// The handler took too long: whatever it shows can no longer be kept.
@@ -479,7 +535,7 @@ public final class AgentChannelServer: @unchecked Sendable {
         task.cancel()
         AgentChannel.log.error("The dialog for \(request.display.name, privacy: .public) did not answer in time")
         reply(.answer(.noAnswer(after: request.trialSeconds)), to: connection.descriptor)
-        finish(id)
+        settle(id)
     }
 
     private func refuse(_ id: Int, _ problem: AgentChannel.Problem) {

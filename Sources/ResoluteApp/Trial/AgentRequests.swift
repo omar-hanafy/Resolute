@@ -8,10 +8,11 @@ import ResoluteKit
 ///
 /// The command has already switched and puts the previous mode back itself unless a person
 /// keeps the new one, and it writes History, so the app only asks. One request is up at a
-/// time, never while the app's own trial question is; while one is up the app model starts
-/// no trial of its own (it checks `isAsking`). A command learns that at `hello`, before it
-/// switches: while a question is up, or the app is switching a display itself, it is told
-/// the app is busy and changes nothing.
+/// time, never while the app's own trial question is; while a command's trial is under way
+/// the app model starts no trial of its own (it checks `isCommandOnTrial`). A command learns
+/// that at `hello`, before it switches: while a question is up, another command's trial is
+/// still ending, or the app is switching a display itself, it is told the app is busy and
+/// changes nothing.
 @MainActor
 @Observable
 final class AgentRequests {
@@ -34,6 +35,11 @@ final class AgentRequests {
     /// The request whose dialog is up; nil while none is.
     private(set) var current: ConfirmHiddenModeRequest?
     var isAsking: Bool { current != nil }
+    /// Whether a command's hidden-mode trial is under way: its question is up, or it heard
+    /// `ready` and is switching, or it has its answer and is still putting the previous mode
+    /// back. A trial of the app's own started now would take that command's mode for the
+    /// one to go back to.
+    var isCommandOnTrial: Bool { isAsking || server?.isHeldByCommand == true }
 
     @ObservationIgnored private let socket: URL
     @ObservationIgnored private let trialSeconds: @MainActor () -> Int
@@ -42,7 +48,7 @@ final class AgentRequests {
     @ObservationIgnored private let isAppSwitching: @MainActor () -> Bool
     @ObservationIgnored private let present: @MainActor (TrialDialogModel) -> @MainActor () -> Void
     @ObservationIgnored private let showOutcome: @MainActor (TrialOutcome, TrialQuestion) -> Void
-    @ObservationIgnored private let restore: @MainActor (ConfirmHiddenModeRequest) -> Void
+    @ObservationIgnored private let restore: @MainActor (ConfirmHiddenModeRequest, @escaping @MainActor () -> Void) -> Void
     @ObservationIgnored private let clock: @MainActor () -> @MainActor () -> Date
     @ObservationIgnored private var server: AgentChannelServer?
     /// The trial length as the server's queue reads it for `hello`, kept up to date from
@@ -55,6 +61,10 @@ final class AgentRequests {
     /// it for `hello`: its own question is up, or it is switching a display. Kept up to date
     /// on the main thread, at once when a switch starts or ends (`appSwitchingChanged()`).
     @ObservationIgnored private let advertisedBusy = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// How many commands went away with a mode on trial that the app has yet to put back, as
+    /// the server's queue counts them for `hello`: a command that starts before then would
+    /// take the mode on trial for the one to go back to.
+    @ObservationIgnored private let restoresToCome = OSAllocatedUnfairLock(initialState: 0)
     @ObservationIgnored private var trialLengthObservation: ObservationLoop?
     /// What closes the dialog that is up for `current`.
     @ObservationIgnored private var closeDialog: (@MainActor () -> Void)?
@@ -73,7 +83,8 @@ final class AgentRequests {
     ///   - isAppSwitching: whether the app is switching a display, with or without a trial.
     ///   - present: shows a dialog and returns what closes it (`TrialDialog.present`).
     ///   - showOutcome: the notice after a person answered (`TrialNotice.show`).
-    ///   - restore: puts the previous mode back after a command vanished without a word.
+    ///   - restore: puts the previous mode back after a command vanished without a word, and
+    ///     calls what it is given once it has, or has found it can't.
     ///   - clock: makes the countdown's clock for each request.
     init(
         socket: URL,
@@ -83,7 +94,7 @@ final class AgentRequests {
         isAppSwitching: @escaping @MainActor () -> Bool = { false },
         present: @escaping @MainActor (TrialDialogModel) -> @MainActor () -> Void = { TrialDialog.present($0) },
         showOutcome: @escaping @MainActor (TrialOutcome, TrialQuestion) -> Void = { TrialNotice.show($0, $1) },
-        restore: @escaping @MainActor (ConfirmHiddenModeRequest) -> Void = { _ in },
+        restore: @escaping @MainActor (ConfirmHiddenModeRequest, @escaping @MainActor () -> Void) -> Void = { _, done in done() },
         clock: @escaping @MainActor () -> @MainActor () -> Date = { TrialClock.monotonic() }
     ) {
         self.socket = socket
@@ -105,7 +116,10 @@ final class AgentRequests {
             allowsHiddenModes: { model.preferences.commandLineHiddenModes == .ask },
             isAppTrialUp: { model.trial.question != nil },
             isAppSwitching: { model.modeChanges.isChangingMode },
-            restore: { [weak model] request in model.map { AgentRequests.restorePreviousMode(of: request, in: $0) } }
+            restore: { [weak model] request, done in
+                guard let model else { return done() }
+                AgentRequests.restorePreviousMode(of: request, in: model, then: done)
+            }
         )
         model.modeChanges.onSwitchingChanged = { [weak self] in self?.appSwitchingChanged() }
     }
@@ -122,6 +136,7 @@ final class AgentRequests {
         let lock = advertisedTrialSeconds
         let allowance = advertisedAllowance
         let busy = advertisedBusy
+        let restores = restoresToCome
         trialLengthObservation = ObservationLoop { [weak self] in
             guard let self else { return }
             let seconds = trialSeconds()
@@ -134,7 +149,7 @@ final class AgentRequests {
             socket: socket,
             trialSeconds: { lock.withLock { $0 } },
             refusal: { allowance.withLock { $0 } ? nil : Refusal.notAllowed },
-            busy: { busy.withLock { $0 } },
+            busy: { restores.withLock { $0 } > 0 ? AgentChannel.Busy.finishing : busy.withLock { $0 } },
             handler: { [weak self] request in
                 let arrived = ContinuousClock.now
                 guard let self else { return .reverted(because: Refusal.quitting) }
@@ -143,8 +158,17 @@ final class AgentRequests {
             },
             abandoned: { [weak self] request, why in
                 guard let self else { return }
-                // On the server's queue; the main thread may be in a modal session.
-                MainRunLoop.perform { self.abandoned(request, why) }
+                // A command that went away leaves its mode for the app to put back. It is
+                // counted here, on the server's queue, so the next `hello` already hears
+                // busy, until the app has put the mode back.
+                let leavesARestore = why == .disconnected
+                if leavesARestore { restores.withLock { $0 += 1 } }
+                // The main thread may be in a modal session.
+                MainRunLoop.perform {
+                    self.abandoned(request, why) {
+                        if leavesARestore { restores.withLock { $0 -= 1 } }
+                    }
+                }
             }
         )
         do {
@@ -289,10 +313,13 @@ final class AgentRequests {
 
     /// A command that was killed or crashed puts nothing back, so the app does, unless a
     /// person kept the mode. A command that said it stopped waiting puts it back itself.
-    func abandoned(_ request: ConfirmHiddenModeRequest, _ why: AgentChannel.Abandonment) {
-        guard why == .disconnected, lastKept != request else { return }
+    /// `done` runs once nothing more is to come: at once, or when the mode is back.
+    func abandoned(
+        _ request: ConfirmHiddenModeRequest, _ why: AgentChannel.Abandonment, then done: @escaping @MainActor () -> Void = {}
+    ) {
+        guard why == .disconnected, lastKept != request else { return done() }
         Self.log.notice("The command asking about \(request.display.name, privacy: .public) went away; putting the previous mode back")
-        restore(request)
+        restore(request, done)
     }
 
     /// Puts `request`'s previous mode back on its display as the command's own revert would:
@@ -303,8 +330,14 @@ final class AgentRequests {
     /// goes first, since its countdown turns other changes away.
     ///
     /// The command can't record how its trial ended any more, so History says it here.
-    static func restorePreviousMode(of request: ConfirmHiddenModeRequest, in model: AppModel) {
+    ///
+    /// `done` runs once the switch back was made, was left to wait for the display, or
+    /// turned out not to be possible.
+    static func restorePreviousMode(
+        of request: ConfirmHiddenModeRequest, in model: AppModel, then done: @escaping @MainActor () -> Void = {}
+    ) {
         model.modeChanges.afterSwitch { [weak model] in
+            defer { done() }
             guard let model else { return }
             model.refresh()
             let reference = request.display

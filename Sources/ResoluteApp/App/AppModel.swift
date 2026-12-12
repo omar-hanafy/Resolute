@@ -410,9 +410,10 @@ final class AppModel {
             .first { RefreshRate.key($0.refreshRate) == RefreshRate.key(rate) }
     }
 
-    /// Whether a trial must wait because `resolute` is asking the person about one already.
+    /// Whether a trial must wait because `resolute` has one of its own under way: asking the
+    /// person, about to, or still putting the previous mode back.
     private func isTrialHeldByAgentRequest(_ needsConfirmation: Bool) -> Bool {
-        guard needsConfirmation, agentRequests?.isAsking == true else { return false }
+        guard needsConfirmation, agentRequests?.isCommandOnTrial == true else { return false }
         ResoluteLog.modes.notice("Ignored a hidden mode chosen while a request from resolute was being answered")
         return true
     }
