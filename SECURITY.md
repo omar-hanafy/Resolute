@@ -8,6 +8,8 @@ Include the affected version or commit, macOS version, reproduction steps, expec
 
 ## Supported versions and boundaries
 
-Resolute is currently a beta. Security fixes target the latest source on `main` and the current beta release; older development versions have no promised backports or response-time guarantee.
+Security fixes target the latest source on `main` and the latest release. Earlier versions, including the 0.3.0 beta, have no promised backports, and there is no response-time guarantee.
 
-Mode switching and administrator-approved override changes affect display configuration. Follow the recovery guidance and [validation limits](docs/production-readiness.md). The 0.3.0 beta binaries are ad hoc signed and not notarized; a published download is not evidence of Gatekeeper approval or complete hardware coverage.
+Mode switching and administrator-approved override changes affect display configuration. Follow the recovery guidance and [validation limits](docs/production-readiness.md).
+
+From 0.4.0 on, release binaries are signed with a Developer ID certificate and notarized by Apple. The disk image that carries the app is not signed itself, so check a download against the release's `SHA256SUMS`. The 0.3.0 beta binaries are ad hoc signed and not notarized. Source builds are ad hoc signed for local use. Notarization means Apple scanned that build; it is not evidence of complete hardware coverage.
