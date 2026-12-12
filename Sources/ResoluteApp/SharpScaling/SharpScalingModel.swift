@@ -449,9 +449,9 @@ final class SharpScalingModel {
             // Told as the question is about to end; the run loop's next turn comes after.
             MainRunLoop.perform { [weak self] in
                 guard let self, let app = self.app else { return }
-                isSwitchWaitingForAnswer = false
+                self.isSwitchWaitingForAnswer = false
                 app.refresh()
-                switchToSharpSizes(on: app.displays)
+                self.switchToSharpSizes(on: app.displays)
             }
         }
     }
