@@ -175,8 +175,10 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
   countdown, it would let a request from `resolute` put up a second question.
 - **Every trial in History.** A trial whose display went dark is recorded once its revert
   stops waiting, however that ends: the display back, Stop Waiting, given up, replaced by
-  a new choice or a preset, or Resolute quitting. A display that takes the ID of one still
-  away keeps that one's revert waiting. Undo from a notification follows the panel's rule:
+  a new choice or a preset, or Resolute quitting. A waiting revert goes first when a new
+  mode is chosen, and the new switch is recorded, and asked about, from the mode that
+  revert put back. A display that takes the ID of one still away keeps that one's revert
+  waiting. Undo from a notification follows the panel's rule:
   not once the display was changed again.
 - **One override write at a time.** Custom Resolutions, Picture & Name and Sharp Scaling
   each ask for the administrator password; while one write is under way the others write

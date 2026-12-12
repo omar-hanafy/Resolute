@@ -100,11 +100,13 @@ final class ModeChangeCoordinator {
     /// `forSession` switches without one until logout only, as a revert does, so nothing is
     /// saved. Returns how it ended, or nil when it was not tried because a countdown was up.
     /// A failure is reported unless `reportsFailure` is false, for a caller that says so
-    /// another way, as Shortcuts does.
+    /// another way, as Shortcuts does. `afterWaitingRevert` runs when a revert that still
+    /// waited for the display went first, before the switch itself: the display may no
+    /// longer show what it did when the caller read it.
     @discardableResult
     func apply(
         modeID: Int32, to displayID: CGDirectDisplayID, needsConfirmation: Bool, forSession: Bool = false,
-        reportsFailure: Bool = true
+        reportsFailure: Bool = true, afterWaitingRevert: () -> Void = {}
     ) -> Result<ModeSwitcher.Outcome, any Error>? {
         // A switch chosen while the countdown is up could put its own alert or countdown
         // over it, holding up the revert until that one is closed.
@@ -117,7 +119,10 @@ final class ModeChangeCoordinator {
         // the mode the person had rather than from the one on trial. What it reports waits
         // for the switch: an alert before the countdown would let a request from `resolute`
         // show its own question meanwhile.
-        if waiting[displayID] != nil { attempt(displayID) }
+        if waiting[displayID] != nil {
+            attempt(displayID)
+            afterWaitingRevert()
+        }
         let result = Result {
             // A switch for the session is a trial nobody is asked about, as `resolute set
             // --session` makes one.

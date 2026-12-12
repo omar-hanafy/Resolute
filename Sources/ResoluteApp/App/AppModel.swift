@@ -306,14 +306,14 @@ final class AppModel {
             refresh()
             return
         }
-        guard let before = current, let mode = before.modes.first(where: { $0.modeID == modeID }) else {
+        guard var before = current, let mode = before.modes.first(where: { $0.modeID == modeID }) else {
             modeChanges.apply(modeID: modeID, to: displayID, needsConfirmation: needsConfirmation)
             refresh()
             return
         }
         // A hidden mode is tried whatever the menu said.
         let needsConfirmation = needsConfirmation || mode.origin == .hidden
-        if let result = switchMode(of: before, to: mode, needsConfirmation: needsConfirmation) {
+        if let result = switchMode(of: &before, to: mode, needsConfirmation: needsConfirmation) {
             record(result, switching: before, to: mode, from: source)
         }
         refresh()
@@ -329,14 +329,14 @@ final class AppModel {
     ) throws -> ModeSwitcher.Outcome? {
         let title = "The display mode could not be changed"
         // As it is now, before the switch, which is how History records a change.
-        guard let before = service.displays().first(where: { $0.id == displayID }) else {
+        guard var before = service.displays().first(where: { $0.id == displayID }) else {
             refresh()
             throw ChangeFailure(title: title, reason: ResoluteError.displayNotFound("id:\(displayID)"))
         }
         guard let mode = before.modes.first(where: { $0.modeID == modeID }), mode.origin != .hidden else {
             throw ChangeFailure(title: title, reason: ResoluteError.modeNotFound("mode \(modeID)", suggestions: []))
         }
-        guard let result = switchMode(of: before, to: mode, needsConfirmation: false, reportsFailure: false) else {
+        guard let result = switchMode(of: &before, to: mode, needsConfirmation: false, reportsFailure: false) else {
             return nil
         }
         record(result, switching: before, to: mode, from: source)
@@ -353,14 +353,28 @@ final class AppModel {
     /// question first, and says on the display how a trial ended. Returns how the switch
     /// ended, or nil when it was not tried because a countdown was up. A failure shows an
     /// alert unless `reportsFailure` is false.
+    ///
+    /// `display` is the display as it was just before the switch, which is what the question
+    /// and History say the switch started from. A revert that still waited for the display
+    /// goes first, so `display` is then read again: the switch starts from the mode that
+    /// revert put back, not from the one the caller saw.
     func switchMode(
-        of display: Display, to mode: DisplayMode, needsConfirmation: Bool, reportsFailure: Bool = true
+        of display: inout Display, to mode: DisplayMode, needsConfirmation: Bool, reportsFailure: Bool = true
     ) -> Result<ModeSwitcher.Outcome, any Error>? {
         guard !isTrialHeldByAgentRequest(needsConfirmation) else { return nil }
         trial.subject = TrialPrompt.Subject(display: display, mode: mode)
         defer { trial.subject = nil }
+        let displayID = display.id
+        let identity = ModeSwitcher.DisplayIdentity(display)
         let result = modeChanges.apply(
-            modeID: mode.modeID, to: display.id, needsConfirmation: needsConfirmation, reportsFailure: reportsFailure
+            modeID: mode.modeID, to: displayID, needsConfirmation: needsConfirmation, reportsFailure: reportsFailure,
+            afterWaitingRevert: {
+                guard let current = service.displays().first(where: { $0.id == displayID }),
+                      ModeSwitcher.DisplayIdentity(current) == identity
+                else { return }
+                display = current
+                trial.subject = TrialPrompt.Subject(display: current, mode: mode)
+            }
         )
         if needsConfirmation, case .success(let outcome)? = result, let question = trial.lastQuestion, question.displayID == display.id {
             switch outcome {

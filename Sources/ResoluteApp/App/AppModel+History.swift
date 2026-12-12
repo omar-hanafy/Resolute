@@ -95,14 +95,18 @@ extension AppModel {
         let plan = HistoryUndo.plan(for: entry, in: historyTimeline, displays: displays)
         let recorder = history(from: source)
         switch plan {
-        case .switchMode(let display, let mode):
-            switch switchMode(of: display, to: mode, needsConfirmation: plan.needsTrial) {
+        case .switchMode(var display, let mode):
+            let result = switchMode(of: &display, to: mode, needsConfirmation: plan.needsTrial)
+            // The plan as it was carried out: a revert that still waited for the display goes
+            // first, so the switch may have begun from another mode than the plan was made with.
+            let carriedOut = HistoryUndo.Plan.switchMode(display: display, mode: mode)
+            switch result {
             case .success(.restorePending)?:
                 recordWhenRevertEnds(switching: display, to: mode, from: source)
             case .success(let outcome)?:
-                recorder.recordUndo(of: entry, plan: plan, outcome: outcome, revertReason: trial.lastRevertReason)
+                recorder.recordUndo(of: entry, plan: carriedOut, outcome: outcome, revertReason: trial.lastRevertReason)
             case .failure(let error)?:
-                recorder.recordFailedUndo(of: entry, plan: plan, error: error)
+                recorder.recordFailedUndo(of: entry, plan: carriedOut, error: error)
             case nil:
                 // A request from `resolute` is being asked about, and its dialog holds trials.
                 showError(UndoUnavailable(reason: Self.undoWaitsForAQuestion), "The change could not be undone")

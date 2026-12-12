@@ -527,6 +527,99 @@ final class ObservedChange: @unchecked Sendable {
         #expect(model.historyEntries.first?.outcome == .reverted(.declined))
     }
 
+    /// A model whose monitor (2) went dark during a trial of hidden mode 90 and is back,
+    /// still showing 90: it refused its previous mode 1 for a moment, so its revert waits
+    /// while the monitor is connected.
+    func modelWithARevertWaitingForTheMonitor() throws -> (displays: ReconnectingDisplays, answers: TrialAnswers, model: AppModel) {
+        let displays = ReconnectingDisplays()
+        let answers = TrialAnswers()
+        answers.whileAsking = { displays.goAway(2) }
+        let model = Self.makeModel(service: displays, preferences: preferences, answers: answers, overridesRoot: overridesRoot)
+        model.apply(modeID: 90, to: 2, needsConfirmation: true)
+        displays.refused = [1]
+        displays.comeBack(2)
+        model.displaysDidChange()
+        try #require(model.pendingRestores.map(\.trialModeID) == [90])
+        try #require(model.displays.first { $0.id == 2 }?.currentModeID == 90)
+        displays.refused = []
+        answers.whileAsking = nil
+        return (displays, answers, model)
+    }
+
+    /// A revert still waiting for the display goes first when a new mode is chosen, so the
+    /// switch starts from the mode that revert put back. History says so, and Undo puts that
+    /// mode back rather than trying the hidden mode that made the display go dark.
+    @Test func recordsASwitchFromTheModeAWaitingRevertPutBackFirst() throws {
+        let (displays, _, model) = try modelWithARevertWaitingForTheMonitor()
+        model.apply(modeID: 3, to: 2, needsConfirmation: false, from: .panel)
+        #expect(displays.changes.map(\.modeID) == [90, 1, 3])
+        // The trial that went dark, then the new choice.
+        #expect(model.historyEntries.map(\.outcome) == [.applied, .reverted(.displayWentDark)])
+        let entry = try #require(model.historyEntries.first)
+        guard case .mode(let change) = entry.change else { Issue.record("not a mode change"); return }
+        #expect(change.from?.modeID == 1 && change.to.modeID == 3)
+        let monitor = try #require(model.displays.first { $0.id == 2 })
+        let plan = HistoryUndo.plan(for: entry, in: model.historyTimeline, displays: model.displays)
+        #expect(plan == .switchMode(display: monitor, mode: ReconnectingDisplays.mode(1, flags: 0x7)))
+        #expect(!plan.needsTrial)
+    }
+
+    /// The same for a switch from Shortcuts.
+    @Test func recordsAListedSwitchFromTheModeAWaitingRevertPutBackFirst() throws {
+        let (_, _, model) = try modelWithARevertWaitingForTheMonitor()
+        #expect(try model.applyListedMode(3, to: 2, from: .shortcuts) == .applied)
+        let entry = try #require(model.historyEntries.first)
+        guard case .mode(let change) = entry.change else { Issue.record("not a mode change"); return }
+        #expect(change.from?.modeID == 1 && change.to.modeID == 3)
+        #expect(entry.source == .shortcuts)
+    }
+
+    /// A trial that begins as a waiting revert finishes asks about the mode that revert put
+    /// back, which is the one its own Revert restores.
+    @Test func asksAboutTheModeAWaitingRevertPutBackFirst() throws {
+        let (displays, answers, model) = try modelWithARevertWaitingForTheMonitor()
+        model.apply(modeID: 90, to: 2, needsConfirmation: true, from: .panel)
+        #expect(displays.changes.map(\.modeID) == [90, 1, 90, 1])
+        var before = try #require(displays.displays().first { $0.id == 2 })
+        before.currentModeID = 1
+        let hidden = ReconnectingDisplays.mode(90, origin: .hidden)
+        let question = try #require(answers.questions.last)
+        let expected = TrialQuestion(display: before, mode: hidden, countdown: question.countdown)
+        #expect(question.mode == expected.mode)
+        #expect(question.previousMode == expected.previousMode)
+        #expect(question.previousMode != question.mode)
+        // History's entry for the new trial starts from that mode too.
+        guard case .mode(let change)? = model.historyEntries.first?.change else { Issue.record("not a mode change"); return }
+        #expect(change.from?.modeID == 1 && change.to.modeID == 90)
+    }
+
+    /// Undo of an earlier change while a revert waits: the Undo's own entry starts from the
+    /// mode that revert put back.
+    @Test func recordsAnUndoFromTheModeAWaitingRevertPutBackFirst() throws {
+        let displays = ReconnectingDisplays()
+        let answers = TrialAnswers()
+        let model = Self.makeModel(service: displays, preferences: preferences, answers: answers, overridesRoot: overridesRoot)
+        model.apply(modeID: 3, to: 2, needsConfirmation: false)
+        let listed = try #require(model.historyEntries.first)
+        // A trial from mode 3 goes dark; the monitor comes back in the mode on trial, and
+        // takes neither mode 3 nor its default mode yet.
+        answers.whileAsking = { displays.goAway(2) }
+        model.apply(modeID: 90, to: 2, needsConfirmation: true)
+        displays.refused = [1, 3]
+        displays.comeBack(2)
+        model.displaysDidChange()
+        try #require(model.pendingRestores.map(\.modeID) == [3])
+        displays.refused = []
+        answers.whileAsking = nil
+
+        model.undo(listed, from: .window)
+        #expect(displays.changes.map(\.modeID) == [3, 90, 3, 1])
+        let undo = try #require(model.historyEntries.first)
+        #expect(undo.outcome == .undone(of: listed.id))
+        guard case .mode(let change) = undo.change else { Issue.record("not a mode change"); return }
+        #expect(change.from?.modeID == 3 && change.to.modeID == 1)
+    }
+
     /// Quit Anyway while a revert waits: History says the trial was not put back.
     @Test func recordsTrialsStillWaitingWhenResoluteQuits() throws {
         let displays = ReconnectingDisplays()
