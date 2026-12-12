@@ -137,8 +137,8 @@ final class SharpScalingModel {
                 reconnectedSinceSave: record.map { hasReconnected(key, since: $0.saved) } ?? false,
                 systemStart: systemStart
             )
-            if let installed, record != nil, case .strip? = try? SharpScalingRemoval.plan(for: installed, in: store) {
-                state.restoresFileFromBefore = false
+            if let installed, record != nil, case .strip(_, let reason)? = try? SharpScalingRemoval.plan(for: installed, in: store) {
+                state.keepsRestOfFile = reason
             }
         } catch {
             state.readFailure = error.localizedDescription
@@ -502,8 +502,9 @@ final class SharpScalingModel {
         /// The panel's own resolution; nil when unknown.
         var native: SharpSize?
         var status: SharpScalingStatus?
-        /// False when turning Sharp Scaling off keeps the rest of a file changed since.
-        var restoresFileFromBefore = true
+        /// Why turning Sharp Scaling off keeps the rest of the file; nil when it puts back
+        /// the file from before.
+        var keepsRestOfFile: SharpScalingRemoval.Reason?
         /// Why the override couldn't be read.
         var readFailure: String?
 

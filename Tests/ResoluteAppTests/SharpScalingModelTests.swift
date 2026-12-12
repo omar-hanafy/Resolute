@@ -715,6 +715,34 @@ struct FailingRunner: CommandRunning {
         #expect(SharpScalingConnectionLog(defaults: scratch.defaults).lastConnection(of: key) == nil)
     }
 
+    /// What the page says Remove… does is what it does: the file from before goes back, or
+    /// the rest of the file stays, because it changed since or because its backup is gone.
+    @Test func tellsWhyRemovingKeepsTheRestOfTheFile() async throws {
+        let key = OverrideKey(display: Self.asus)
+        let locations = OverrideLocations.staged(at: root)
+        let before = DisplayOverride(key: key, productName: "Studio", resolutions: [.standard(width: 2048, height: 1080)], isNew: false)
+        try FileManager.default.createDirectory(at: installedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try before.propertyListData().write(to: installedFile)
+        sharp.reload()
+        let display = try asus()
+        #expect(await sharp.turnOn(for: display, sizes: Self.sizes, switchTo: nil))
+        #expect(sharp.states[Self.asus.id]?.keepsRestOfFile == nil)
+
+        // Another tool renames the display in the file.
+        let withSizes = try Data(contentsOf: installedFile)
+        var edited = try DisplayOverride(key: key, propertyList: withSizes)
+        edited.productName = "Renamed"
+        try edited.propertyListData().write(to: installedFile)
+        sharp.reload()
+        #expect(sharp.states[Self.asus.id]?.keepsRestOfFile == .changedSince)
+
+        // The file is as setup left it, but the backup from before it is gone.
+        try withSizes.write(to: installedFile)
+        try FileManager.default.removeItem(at: locations.backupRoot)
+        sharp.reload()
+        #expect(sharp.states[Self.asus.id]?.keepsRestOfFile == .backupMissing)
+    }
+
     // MARK: - Changes made outside the app
 
     /// A writer as `resolute scaling` uses one, on the same override files.

@@ -80,11 +80,28 @@ import Testing
         let saved = Date(timeIntervalSince1970: 1_793_094_120) // 27 Oct 2026, 09:42 UTC
         #expect(SharpScalingText.savedMessage(saved: saved, sizes: Array(SharpScalingGallery.designSizes.prefix(3)), timeZone: utc, locale: british)
             == "Saved at 9:42: 1600 × 900, 1920 × 1080 and 2048 × 1152. macOS reads the override file when the display connects.")
-        #expect(SharpScalingText.rowHelp(sizes: 5, saved: saved, restoresFileFromBefore: true, now: saved, timeZone: utc, locale: british)
+        #expect(SharpScalingText.rowHelp(sizes: 5, saved: saved, keepingRestOfFile: nil, now: saved, timeZone: utc, locale: british)
             == "5 sizes, added today at 9:42. Removing them puts back the file from before.")
-        #expect(SharpScalingText.rowHelp(sizes: 1, saved: saved, restoresFileFromBefore: true, now: saved, timeZone: utc, locale: british)
+        #expect(SharpScalingText.rowHelp(sizes: 1, saved: saved, keepingRestOfFile: nil, now: saved, timeZone: utc, locale: british)
             == "1 size, added today at 9:42. Removing it puts back the file from before.")
         #expect(SharpScalingText.waitingBanner(display: "ASUS PA278QV", sizes: 5).message.hasPrefix("Five sharp sizes are saved."))
+    }
+
+    /// The file from before goes back unless something changed the file since or its backup
+    /// is gone, and the page says which.
+    @Test func saysWhyRemovingKeepsTheRestOfTheFile() {
+        let utc = TimeZone(identifier: "UTC") ?? .current
+        let british = Locale(identifier: "en_GB")
+        let saved = Date(timeIntervalSince1970: 1_793_094_120)
+        #expect(SharpScalingText.undoFootnote(keepingRestOfFile: nil) == "Puts back the file from before. A backup is kept either way.")
+        #expect(SharpScalingText.undoFootnote(keepingRestOfFile: .changedSince)
+            == "Takes out the sharp sizes and keeps the rest of the file, which changed since. A backup is kept either way.")
+        #expect(SharpScalingText.undoFootnote(keepingRestOfFile: .backupMissing)
+            == "Takes out the sharp sizes and keeps the rest of the file: its backup from before Sharp Scaling is gone. A new backup is kept either way.")
+        #expect(SharpScalingText.rowHelp(sizes: 5, saved: saved, keepingRestOfFile: .changedSince, now: saved, timeZone: utc, locale: british)
+            == "5 sizes, added today at 9:42. Removing them keeps the rest of the file, which changed since.")
+        #expect(SharpScalingText.rowHelp(sizes: 5, saved: saved, keepingRestOfFile: .backupMissing, now: saved, timeZone: utc, locale: british)
+            == "5 sizes, added today at 9:42. Removing them keeps the rest of the file: its backup from before Sharp Scaling is gone.")
     }
 
     @Test func spreadsTheSizesOverTheFivePictures() {
