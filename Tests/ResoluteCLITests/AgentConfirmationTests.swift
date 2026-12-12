@@ -14,17 +14,20 @@ import Testing
     let waiting = "Waiting up to 15 s for someone at the display to keep it…"
     let documentedKeys: Set<String> = ["display", "mode", "hidden", "result", "keptBy", "until", "reason", "restored"]
 
-    /// A context with no terminal unless there is one, a known requester, and short
-    /// waits for a display to come back.
+    /// Somebody typing the command in Terminal.
+    static let person = Requester(app: "Terminal")
+
+    /// A context with no terminal unless there is one, a known requester (an agent unless
+    /// the test says a person), and short waits for a display to come back.
     private func context(
         _ transcript: Transcript, on service: any DisplayControlling, app: AgentChannelClient?, terminal: Bool = false,
-        prompts: Prompts = Prompts(answer: .revert)
+        prompts: Prompts = Prompts(answer: .revert), requester: Requester = Requester(agent: "Claude Code", app: "Terminal")
     ) -> CommandContext {
         var context = transcript.context(service: service, isRoot: false, decision: .revert)
         context.app = app
         context.canConfirmHiddenMode = terminal
         context.confirmHiddenMode = { prompts.ask() }
-        context.requester = { Requester(agent: "Claude Code", app: "Terminal") }
+        context.requester = { requester }
         context.restoreTimeout = 0.2
         context.restorePollInterval = 0.001
         return context
@@ -250,7 +253,9 @@ import Testing
         let nothing = AgentChannelClient(socket: shortFolder().appending(path: "agent.sock"))
         let prompts = Prompts(answer: .keep)
         let transcript = Transcript()
-        let result = await run(arguments, in: context(transcript, on: service, app: nothing, terminal: true, prompts: prompts))
+        let result = await run(
+            arguments, in: context(transcript, on: service, app: nothing, terminal: true, prompts: prompts, requester: Self.person)
+        )
         #expect(result.code == 0)
         #expect(prompts.count == 1)
         #expect(transcript.errors.isEmpty)
@@ -262,10 +267,15 @@ import Testing
     @Test func reportsATerminalRevertAsBefore() async throws {
         let nothing = AgentChannelClient(socket: shortFolder().appending(path: "agent.sock"))
         let text = Transcript()
-        _ = await run(arguments, in: context(text, on: FakeDisplays([Sample.monitor]), app: nothing, terminal: true))
+        _ = await run(
+            arguments, in: context(text, on: FakeDisplays([Sample.monitor]), app: nothing, terminal: true, requester: Self.person)
+        )
         #expect(text.output == "Kept the previous mode: 1920 × 1080 @ 60 Hz, mode 1.")
         let json = Transcript()
-        _ = await run(arguments + ["--json"], in: context(json, on: FakeDisplays([Sample.monitor]), app: nothing, terminal: true))
+        _ = await run(
+            arguments + ["--json"],
+            in: context(json, on: FakeDisplays([Sample.monitor]), app: nothing, terminal: true, requester: Self.person)
+        )
         let summary = try object(json.output)
         #expect(summary["result"] as? String == "reverted")
         #expect(summary["reason"] as? String == "not kept")
@@ -351,7 +361,9 @@ import Testing
         let service = FakeDisplays([Sample.monitor])
         let nothing = AgentChannelClient(socket: shortFolder().appending(path: "agent.sock"))
         let prompts = Prompts(answer: .keep)
-        let result = await run(arguments + ["--json"], in: context(Transcript(), on: service, app: nothing, prompts: prompts))
+        let result = await run(
+            arguments + ["--json"], in: context(Transcript(), on: service, app: nothing, prompts: prompts, requester: Self.person)
+        )
         #expect(result.code == 64)
         #expect(result.message?.hasPrefix(
             "Error: A person must keep a hidden mode: open the Resolute app, which asks on the display, or run the command in an interactive terminal. No display settings changed."
@@ -364,7 +376,7 @@ import Testing
         let service = FakeDisplays([Sample.monitor])
         let hung = try HungApp()
         defer { hung.close() }
-        let result = await run(arguments, in: context(Transcript(), on: service, app: hung.client))
+        let result = await run(arguments, in: context(Transcript(), on: service, app: hung.client, requester: Self.person))
         #expect(result.code == 64)
         #expect(result.message?.hasPrefix(
             "Error: A person must keep a hidden mode, but the Resolute app can't ask right now: Resolute did not reply in time. "
@@ -379,11 +391,48 @@ import Testing
         defer { hung.close() }
         let prompts = Prompts(answer: .keep)
         let transcript = Transcript()
-        let result = await run(arguments, in: context(transcript, on: service, app: hung.client, terminal: true, prompts: prompts))
+        let result = await run(
+            arguments, in: context(transcript, on: service, app: hung.client, terminal: true, prompts: prompts, requester: Self.person)
+        )
         #expect(result.code == 0)
         #expect(transcript.errors == "The Resolute app can't ask right now: Resolute did not reply in time. Asking here instead.")
         #expect(prompts.count == 1)
         #expect(service.changes == [.init(displayID: 2, modeID: 91, scope: .session)])
+    }
+
+    // MARK: An agent's terminal
+
+    /// An agent can have a terminal of its own and type y in it. Only a person can keep a
+    /// hidden mode, so a command an agent runs is never asked there: nothing changes.
+    @Test func doesNotAskAnAgentInItsTerminal() async {
+        let service = FakeDisplays([Sample.monitor])
+        let nothing = AgentChannelClient(socket: shortFolder().appending(path: "agent.sock"))
+        let prompts = Prompts(answer: .keep)
+        let transcript = Transcript()
+        let result = await run(arguments, in: context(transcript, on: service, app: nothing, terminal: true, prompts: prompts))
+        #expect(result.code == 64)
+        #expect(result.message?.hasPrefix(
+            "Error: A person must keep a hidden mode: open the Resolute app, which asks on the display. "
+                + "Claude Code can't keep one from the terminal. No display settings changed."
+        ) == true)
+        #expect(service.changes.isEmpty)
+        #expect(prompts.count == 0)
+        #expect(transcript.errors.isEmpty)
+    }
+
+    @Test func doesNotAskAnAgentInItsTerminalWhenTheAppCannotAsk() async throws {
+        let service = FakeDisplays([Sample.monitor])
+        let hung = try HungApp()
+        defer { hung.close() }
+        let prompts = Prompts(answer: .keep)
+        let result = await run(arguments, in: context(Transcript(), on: service, app: hung.client, terminal: true, prompts: prompts))
+        #expect(result.code == 64)
+        #expect(result.message?.hasPrefix(
+            "Error: A person must keep a hidden mode, but the Resolute app can't ask right now: Resolute did not reply in time. "
+                + "Claude Code can't keep one from the terminal. No display settings changed."
+        ) == true)
+        #expect(service.changes.isEmpty)
+        #expect(prompts.count == 0)
     }
 
     // MARK: Listed modes and previews

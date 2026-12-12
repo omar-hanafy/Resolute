@@ -42,7 +42,7 @@ struct SetCommand: ParsableCommand, ContextCommand {
         discussion: """
             A person must keep a hidden mode before its trial ends, or the previous mode comes back. When the \
             Resolute app is running, it asks on the display; otherwise type y in an interactive terminal within \
-            15 seconds. A kept hidden mode lasts until you log out.
+            15 seconds. A command an agent runs is kept only in the app. A kept hidden mode lasts until you log out.
             """
     ))
     var allowHidden = false
@@ -392,6 +392,10 @@ extension SetCommand {
 
     /// Finds who can keep a hidden mode, before anything changes: the app when it says
     /// hello, else the terminal. Throws when there is neither.
+    ///
+    /// The terminal is the person's only when a person runs the command. One an agent runs
+    /// is never asked there, whatever its terminal: the agent would be the one to type y,
+    /// and it can't see the screen. Only the app's dialog on the display keeps its mode.
     static func asker(in context: CommandContext) throws -> Asker {
         var appProblem: String?
         if let app = context.app {
@@ -408,6 +412,13 @@ extension SetCommand {
                 // question is about, and its revert would put back a mode nobody kept.
                 throw ResoluteError.appBusy(reason)
             }
+        }
+        if let agent = context.requester().agent {
+            throw ResoluteError.usage(appProblem.map {
+                "A person must keep a hidden mode, but the Resolute app can't ask right now: \($0) "
+                    + "\(agent) can't keep one from the terminal. No display settings changed."
+            } ?? "A person must keep a hidden mode: open the Resolute app, which asks on the display. "
+                + "\(agent) can't keep one from the terminal. No display settings changed.")
         }
         guard context.canConfirmHiddenMode else {
             throw ResoluteError.usage(appProblem.map {
@@ -453,8 +464,8 @@ extension SetCommand {
         do {
             pending = try greeting.ask(request)
         } catch {
-            // The app quit after it said hello.
-            guard context.canConfirmHiddenMode else {
+            // The app quit after it said hello. Only a person's own terminal is asked instead.
+            guard context.canConfirmHiddenMode, context.requester().agent == nil else {
                 return .reverted("the Resolute app could not ask: \(error.localizedDescription)")
             }
             context.writeError("The Resolute app can't ask right now: \(error.localizedDescription) Asking here instead.")

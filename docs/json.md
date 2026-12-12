@@ -46,7 +46,7 @@ An object:
 
 ## `resolute set --json`
 
-An object, printed once the change is over: at once for a listed mode, and after the trial for a hidden one. A hidden mode needs a person to keep it. When the Resolute app is running, it asks in a dialog on the display, and the command waits for the answer; otherwise the command asks in the terminal, and without one it changes nothing and fails.
+An object, printed once the change is over: at once for a listed mode, and after the trial for a hidden one. A hidden mode needs a person to keep it. When the Resolute app is running, it asks in a dialog on the display, and the command waits for the answer; otherwise the command asks in the terminal, and without one it changes nothing and fails. A command an agent runs is never asked in the terminal: without the app it changes nothing and fails.
 
 Standard output carries only this object. What the command is doing, such as `Waiting up to 15 s for someone at the display to keep it…`, goes to standard error, and so does the terminal's Keep prompt when standard output is not a terminal. A command that fails prints no JSON, so check the exit status first.
 
