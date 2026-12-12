@@ -39,7 +39,7 @@ The automated tests can't see the screen, so these checks need a person, and som
 - [ ] The panel's title, a card and Settings… open the window on the right page; Resolute is in the Dock and ⌘Tab only while it is open. ⌘Q closes it, and Quit Resolute or ⌃⌥⌘Q quits.
 - [ ] The first time the window closes, a note points at the menu bar icon; it doesn't come back.
 - [ ] The sidebar lists the displays, displays that aren't connected but have an override file, Presets, History and Settings.
-- [ ] Welcome shows on the first launch from Finder, not at login.
+- [ ] Welcome shows on the first launch from Finder, not at login. ⌘Q with Welcome in front closes Welcome and the window, and Resolute stays in the menu bar.
 - [ ] The Dock icon's menu (while the window is open) applies presets and switches sizes.
 - [ ] In a display page's All Modes, after clicking a row, ↑ and ↓ outline the next row without switching; Return or Space switches to it.
 
@@ -90,6 +90,7 @@ The automated tests can't see the screen, so these checks need a person, and som
 
 - [ ] Launch at Login shows up in System Settings › General › Login Items and survives a restart.
 - [ ] Command Line & Agents › Install… links `resolute` into `/usr/local/bin`, asking for the password only when needed; Uninstall… removes only Resolute's link.
+- [ ] Opened from the mounted disk image, or from Downloads before it was ever moved, Welcome and Command Line & Agents show Install… dimmed and say Resolute has to be in Applications first; from Applications, Install… works.
 - [ ] About shows the version.
 
 ### Custom resolutions (an external display; Apple silicon may ignore scaled ones)

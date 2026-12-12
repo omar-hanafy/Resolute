@@ -87,6 +87,54 @@ import Testing
         #expect(CommandLineTool(link: link, bundled: nil).status() == .unavailable)
     }
 
+    /// Opened from its disk image or straight from a download, Resolute runs from a place
+    /// that is gone after an eject or a restart. Install… used to link the command there, as
+    /// root, and the link was left pointing at nothing.
+    @Test func anAppThatWontStayWhereItIsHasNoCommandToLink() {
+        for location in [CommandLineTool.AppLocation.translocated, .readOnlyVolume] {
+            let temporary = CommandLineTool(link: link, bundled: helper, location: location)
+            #expect(temporary.status() == .temporaryApp(location))
+            #expect(temporary.installScript == nil)
+        }
+        #expect(CommandLineTool(link: link, bundled: helper, location: .lasting).installScript != nil)
+        // Without an app there is still nothing to say but that.
+        #expect(CommandLineTool(link: link, bundled: nil, location: .readOnlyVolume).status() == .unavailable)
+    }
+
+    /// The link a lasting Resolute made earlier is still shown, and can still be removed.
+    @Test func aTemporaryAppStillShowsTheCommandAnotherResoluteInstalled() throws {
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: helper)
+        let temporary = CommandLineTool(link: link, bundled: helper, location: .readOnlyVolume)
+        #expect(temporary.status() == .installed(
+            version: "0.4.0", detail: "\(link.path) → Resolute.app/Contents/Helpers/resolute"
+        ))
+        #expect(temporary.removeScript.contains("rm -f"))
+    }
+
+    @Test func tellsWhereAnAppRunsFrom() {
+        typealias Location = CommandLineTool.AppLocation
+        #expect(Location(appPath: "/Applications/Resolute.app", isOnReadOnlyVolume: false) == .lasting)
+        #expect(Location(appPath: "/Users/sam/Downloads/Resolute.app", isOnReadOnlyVolume: false) == .lasting)
+        #expect(Location(appPath: "/Volumes/Resolute 0.4.0/Resolute.app", isOnReadOnlyVolume: true) == .readOnlyVolume)
+        let translocated = "/private/var/folders/zz/abc/T/AppTranslocation/0F6E7C1A-1111-2222-3333-444455556666/d/Resolute.app"
+        #expect(Location(appPath: translocated, isOnReadOnlyVolume: true) == .translocated)
+        #expect(Location(appPath: translocated, isOnReadOnlyVolume: false) == .translocated)
+        // Only the folder macOS makes counts, not a name that looks like it.
+        #expect(Location(appPath: "/Users/sam/AppTranslocationNotes/Resolute.app", isOnReadOnlyVolume: false) == .lasting)
+        // The scratch app these tests made is on a disk that can be written.
+        #expect(Location(appAt: app) == .lasting)
+    }
+
+    @MainActor
+    @Test func theRowSaysWhyInstallIsNotOffered() {
+        #expect(CommandLineToolRow.installHelp(.notInstalled) == "Links resolute into /usr/local/bin for Terminal, scripts and agents.")
+        #expect(CommandLineToolRow.installHelp(.unavailable) == "Available when Resolute runs from its app in Applications.")
+        #expect(CommandLineToolRow.installHelp(.temporaryApp(.readOnlyVolume))
+            == "Available once Resolute is in Applications: this copy runs from a disk image.")
+        #expect(CommandLineToolRow.installHelp(.temporaryApp(.translocated))
+            == "Available once Resolute is in Applications: macOS runs this copy from a temporary place.")
+    }
+
     @Test func aLinkToResolutesCommandIsInstalledWithThatAppsVersion() throws {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: helper)
         #expect(tool.status() == .installed(
@@ -220,6 +268,24 @@ import Testing
         runner.failure = ResoluteError.commandFailed(status: 1, message: "/usr/local/bin/resolute is not Resolute’s.")
         await model().install()
         #expect(errors.titles == ["The resolute command could not be installed"])
+    }
+
+    /// Install… is off for an app that won't stay where it is, and nothing runs even if asked.
+    @Test func aTemporaryAppInstallsNothing() async {
+        let runner = runner
+        let model = CommandLineToolModel(
+            tool: CommandLineTool(
+                link: URL(filePath: "/System/resolute"),
+                bundled: URL(filePath: "/Volumes/Resolute 0.4.0/Resolute.app/Contents/Helpers/resolute"),
+                location: .readOnlyVolume
+            ),
+            runner: { _, _ in runner },
+            showError: { _, _ in }
+        )
+        #expect(model.status == .temporaryApp(.readOnlyVolume))
+        await model.install()
+        #expect(runner.runs.isEmpty)
+        #expect(!model.isWorking)
     }
 
     @Test func theGallerysFixedStatusRunsNothing() async {
