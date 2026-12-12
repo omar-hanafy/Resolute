@@ -634,4 +634,109 @@ import Testing
         let calls = try Self.calls(sandbox.callsLog)
         #expect(!calls.contains { $0.hasPrefix("Resolute --unregister-login-item") })
     }
+
+    /// The link's target is compared as text when uninstalling, so the folder has to read
+    /// the same however it was typed: with a slash at its end the link was left dangling.
+    @Test(arguments: ["/", "//"]) func uninstallFindsTheLinkOfAnInstallWhoseFolderEndedInASlash(ending: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        var typed = sandbox.env
+        typed["RESOLUTE_APP_DIR"] = sandbox.appDir.path + ending
+        typed["RESOLUTE_BIN_DIR"] = sandbox.binDir.path + ending
+
+        let installed = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/install.sh").path], env: typed)
+        #expect(installed.status == 0, "\(installed.output)")
+        let link = sandbox.binDir.appending(path: "resolute")
+        let app = sandbox.appDir.appending(path: "Resolute.app")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == app.appending(path: "Contents/Helpers/resolute").path)
+
+        let removed = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/uninstall.sh").path], env: sandbox.env)
+        #expect(removed.status == 0, "\(removed.output)")
+        #expect(!FileManager.default.fileExists(atPath: app.path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil, "the link was left dangling")
+    }
+
+    /// A link made by an install from before the folder was tidied still names it with the
+    /// slash, and is this installation's all the same.
+    @Test func uninstallRemovesALinkWhoseTargetWasWrittenWithADoubledSlash() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        let app = sandbox.appDir.appending(path: "Resolute.app")
+        try FileManager.default.copyItem(at: sandbox.repo.appending(path: "dist/Resolute.app"), to: app)
+        let link = sandbox.binDir.appending(path: "resolute")
+        try FileManager.default.createSymbolicLink(
+            atPath: link.path, withDestinationPath: sandbox.appDir.path + "//Resolute.app/Contents/Helpers/resolute")
+
+        let removed = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/uninstall.sh").path], env: sandbox.env)
+        #expect(removed.status == 0, "\(removed.output)")
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil, "the link was left dangling")
+    }
+
+    /// A relative folder means the same place to both scripts: counted from where the person
+    /// runs them, not from the repository install.sh moves into.
+    @Test func aRelativeFolderIsCountedFromWhereTheScriptsAreRun() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        let caller = folder.appending(path: "somewhere else")
+        try FileManager.default.createDirectory(at: caller, withIntermediateDirectories: true)
+        var typed = sandbox.env
+        typed["RESOLUTE_APP_DIR"] = "Apps"
+        typed["RESOLUTE_BIN_DIR"] = "./tools/"
+        try FileManager.default.createDirectory(at: caller.appending(path: "tools"), withIntermediateDirectories: true)
+        let from = { (script: String) in "cd \(Self.shellQuote(caller.path)) && exec /bin/bash \(Self.shellQuote(sandbox.repo.appending(path: "Scripts/\(script)").path))" }
+
+        let installed = try Self.run("/bin/bash", ["-c", from("install.sh")], env: typed)
+        #expect(installed.status == 0, "\(installed.output)")
+        let app = caller.appending(path: "Apps/Resolute.app")
+        #expect(FileManager.default.fileExists(atPath: app.appending(path: "Contents/Info.plist").path), "\(installed.output)")
+        #expect(!FileManager.default.fileExists(atPath: sandbox.repo.appending(path: "Apps").path))
+        let link = caller.appending(path: "tools/resolute")
+        // The folder is named as the shell names it (/var is /private/var there), not resolved.
+        let target = try FileManager.default.destinationOfSymbolicLink(atPath: link.path)
+        #expect(target.hasPrefix("/") && target.hasSuffix("/somewhere else/Apps/Resolute.app/Contents/Helpers/resolute"))
+        #expect(!target.contains("//") && !target.contains("/./"))
+
+        let removed = try Self.run("/bin/bash", ["-c", from("uninstall.sh")], env: typed)
+        #expect(removed.status == 0, "\(removed.output)")
+        #expect(!FileManager.default.fileExists(atPath: app.path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil, "the link was left dangling")
+    }
+
+    /// Presets and History are the person's own and stay, so uninstalling says where they
+    /// are; the only folder it used to name was the one in /Library.
+    @Test func uninstallSaysWhichOfThePersonsFilesItLeft() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        let home = folder.appending(path: "home")
+        let support = home.appending(path: "Library/Application Support/Resolute")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try Data("[]".utf8).write(to: support.appending(path: "presets.json"))
+        var env = sandbox.env
+        env["HOME"] = home.path
+
+        let result = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/uninstall.sh").path], env: env)
+        #expect(result.status == 0, "\(result.output)")
+        #expect(result.output.contains("Your presets and History in \(support.path) are untouched too."))
+        #expect(result.output.contains("rm -rf \"\(support.path)\""))
+        #expect(FileManager.default.fileExists(atPath: support.appending(path: "presets.json").path))
+    }
+
+    @Test func uninstallNamesNoFolderOfThePersonsWhenThereIsNone() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        let home = folder.appending(path: "home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        var env = sandbox.env
+        env["HOME"] = home.path
+
+        let result = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/uninstall.sh").path], env: env)
+        #expect(result.status == 0, "\(result.output)")
+        #expect(result.output.contains("Custom resolution overrides in /Library/Displays"))
+        #expect(!result.output.contains("presets"))
+    }
 }

@@ -54,6 +54,21 @@ unregister_login_item() {
   return 0
 }
 
+# Prints directory $1 as an absolute path with no trailing or doubled slash; a relative one
+# counts from $2 (the current directory when left out). Nothing is resolved, so the
+# command-line link install.sh makes reads the same to uninstall.sh however the folder was
+# typed and wherever either script was run from.
+absolute_dir() {
+  # Named, so that no slash has to be escaped inside the substitutions below.
+  local path="$1" base="${2:-$PWD}" slash=/ doubled=// here=/./
+  [[ "$path" == /* ]] || path="$base/$path"
+  while [[ "$path" == *"$here"* ]]; do path="${path//$here/$slash}"; done
+  while [[ "$path" == *"$doubled"* ]]; do path="${path//$doubled/$slash}"; done
+  while [[ "$path" == */. ]]; do path="${path%/.}"; done
+  while [[ "$path" != / && "$path" == */ ]]; do path="${path%/}"; done
+  printf '%s\n' "${path:-/}"
+}
+
 # Asks the app to quit and waits for it to exit, up to RESOLUTE_QUIT_TIMEOUT seconds.
 # Succeeds at once if the app was not running. Fails if it is still running at the
 # deadline (for example because it is asking about unsaved changes); the caller decides
