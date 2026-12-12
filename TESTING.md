@@ -3,7 +3,7 @@
 ## Automated
 
 ```sh
-make test        # the library, the command line and the editor's model, against fakes
+make test        # the library, the design system, the command line and the app, against fakes
 make lint        # shellcheck on the scripts
 make live-test   # also switches the main display's refresh rate for a moment and back
 ```
