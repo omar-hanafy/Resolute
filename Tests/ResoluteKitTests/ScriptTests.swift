@@ -739,4 +739,78 @@ import Testing
         #expect(result.output.contains("Custom resolution overrides in /Library/Displays"))
         #expect(!result.output.contains("presets"))
     }
+
+    // MARK: - Checkouts
+
+    /// Git for the checkouts these tests make, kept apart from the person's own settings.
+    private static let gitEnvironment = [
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Script Tests",
+        "GIT_AUTHOR_EMAIL": "tests@example.com",
+        "GIT_COMMITTER_NAME": "Script Tests",
+        "GIT_COMMITTER_EMAIL": "tests@example.com",
+    ]
+
+    private static func git(_ arguments: [String], in directory: URL) throws {
+        let result = try run("/usr/bin/git", ["-C", directory.path] + arguments, env: gitEnvironment)
+        try #require(result.status == 0, "git \(arguments.joined(separator: " ")):\n\(result.output)")
+    }
+
+    private static func commit(_ message: String, in checkout: URL) throws {
+        try git(["add", "--all"], in: checkout)
+        try git(["commit", "--quiet", "--message", message], in: checkout)
+    }
+
+    /// A checkout as a release needs it: two commits on `main`, pushed to the bare
+    /// repository beside it, with a changelog whose newest section is `heading`.
+    private static func makeCheckout(in folder: URL, heading: String = "## 9.9.9 — 2026-12-12") throws -> URL {
+        let origin = folder.appending(path: "origin.git")
+        let checkout = folder.appending(path: "checkout")
+        try FileManager.default.createDirectory(at: checkout.appending(path: "Sources/ResoluteKit"), withIntermediateDirectories: true)
+        try git(["init", "--quiet", "--bare", "--initial-branch", "main", origin.path], in: folder)
+        try git(["init", "--quiet", "--initial-branch", "main"], in: checkout)
+        try Data(#"public enum ResoluteVersion { public static let string = "9.9.9" }\#n"#.utf8)
+            .write(to: checkout.appending(path: "Sources/ResoluteKit/Version.swift"))
+        try commit("Start", in: checkout)
+        try Data("# Changelog\n\n\(heading)\n\n### Added\n\n- Everything.\n\n## 9.9.8 — 2026-12-01\n\n- Less.\n".utf8)
+            .write(to: checkout.appending(path: "CHANGELOG.md"))
+        try commit("Write the changelog", in: checkout)
+        try git(["remote", "add", "origin", origin.path], in: checkout)
+        try git(["push", "--quiet", "--set-upstream", "origin", "main"], in: checkout)
+        return checkout
+    }
+
+    /// Sources lib.sh in `directory` and runs `command` there.
+    private static func runLibrary(_ command: String, in directory: URL) throws -> (status: Int32, output: String) {
+        let script = "cd \(shellQuote(directory.path)) && source \(shellQuote(libPath)) && \(command)"
+        return try run("/bin/bash", ["-c", script], env: gitEnvironment)
+    }
+
+    /// The build number is the number of commits, which only a full clone of its own can count.
+    @Test func countsTheCommitsOnlyWhereItCan() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkout = try Self.makeCheckout(in: folder)
+
+        let counted = try Self.runLibrary("build_number", in: checkout)
+        #expect(counted.status == 0 && counted.output == "2\n", "\(counted.output)")
+
+        // As CI checks out: one commit of the two.
+        let shallow = folder.appending(path: "shallow")
+        try Self.git(["clone", "--quiet", "--depth", "1", "file://" + folder.appending(path: "origin.git").path, shallow.path], in: folder)
+        let uncounted = try Self.runLibrary("build_number", in: shallow)
+        #expect(uncounted.status != 0 && uncounted.output.isEmpty, "\(uncounted.output)")
+
+        // A source archive, also when it was unpacked inside some other checkout.
+        let archive = checkout.appending(path: "unpacked")
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        let inside = try Self.runLibrary("build_number", in: archive)
+        #expect(inside.status != 0 && inside.output.isEmpty, "\(inside.output)")
+        let outside = folder.appending(path: "plain")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let plain = try Self.runLibrary("build_number", in: outside)
+        #expect(plain.status != 0 && plain.output.isEmpty, "\(plain.output)")
+    }
 }

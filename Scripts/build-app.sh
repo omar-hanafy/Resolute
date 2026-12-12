@@ -2,14 +2,24 @@
 # Builds dist/Resolute.app and dist/resolute for Apple silicon.
 #   UNIVERSAL=1 Scripts/build-app.sh    # optional Apple silicon + Intel compatibility
 #   SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" Scripts/build-app.sh
-# SIGN_IDENTITY defaults to "-" (ad hoc, local use only). A real identity also turns on
-# the hardened runtime and, only for a "Developer ID Application" identity, an Apple
-# timestamp (other identities' signatures can't be timestamped by Apple's server).
+# SIGN_IDENTITY defaults to "-" (ad hoc, local use only). Every build is signed with the
+# hardened runtime, as a released one must be; only a "Developer ID Application" identity
+# also gets an Apple timestamp (other identities' signatures can't be timestamped by
+# Apple's server).
 set -euo pipefail
+# shellcheck source=Scripts/lib.sh
+source "$(dirname "$0")/lib.sh"
 cd "$(dirname "$0")/.."
 
 VERSION="$(sed -n 's/.*static let string = "\(.*\)".*/\1/p' Sources/ResoluteKit/Version.swift)"
-BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+# The build number is the number of commits. Where they can't be counted the app still
+# builds, for CI and for a source archive, and says so below; release.sh refuses to release
+# from there, since 1 would run behind every build that went out before.
+BUILD_IS_COUNTED=1
+if ! BUILD="$(build_number)"; then
+  BUILD=1
+  BUILD_IS_COUNTED=0
+fi
 ARCHS=(--arch arm64)
 case "${UNIVERSAL:-0}" in
   0) ;;
@@ -103,23 +113,27 @@ if [[ ! -s "$ACTIONS_DATA" ]]; then
   exit 1
 fi
 
-# Ad hoc signing (the default) never leaves this Mac, so it gets neither the hardened
-# runtime nor a timestamp. Neither binary needs entitlements: the app calls SkyLight via
-# dlsym on system frameworks and runs /usr/bin/osascript as a subprocess.
-CODESIGN_FLAGS=()
-if [[ "$SIGN_IDENTITY" != "-" ]]; then
-  CODESIGN_FLAGS+=(--options runtime)
-  case "$SIGN_IDENTITY" in
-    "Developer ID Application:"*) CODESIGN_FLAGS+=(--timestamp) ;;
-    *) CODESIGN_FLAGS+=(--timestamp=none) ;;
-  esac
-fi
+# The hardened runtime is on for every identity, ad hoc (the default) too: notarization
+# requires it, Xcode's Developer ID export in release.sh keeps the flag only where it
+# already is, and a build that stays on this Mac should run under the same rules as the one
+# that ships. An ad hoc signature has no timestamp to ask for. Neither binary needs
+# entitlements: the app calls SkyLight via dlsym on system frameworks and runs
+# /usr/bin/osascript as a subprocess.
+CODESIGN_FLAGS=(--options runtime)
+case "$SIGN_IDENTITY" in
+  -) ;;
+  "Developer ID Application:"*) CODESIGN_FLAGS+=(--timestamp) ;;
+  *) CODESIGN_FLAGS+=(--timestamp=none) ;;
+esac
 
-codesign --force --sign "$SIGN_IDENTITY" ${CODESIGN_FLAGS[@]+"${CODESIGN_FLAGS[@]}"} \
+codesign --force --sign "$SIGN_IDENTITY" "${CODESIGN_FLAGS[@]}" \
   --identifier com.omarhanafy.Resolute.cli "$APP/Contents/Helpers/resolute"
-codesign --force --sign "$SIGN_IDENTITY" ${CODESIGN_FLAGS[@]+"${CODESIGN_FLAGS[@]}"} "$APP"
+codesign --force --sign "$SIGN_IDENTITY" "${CODESIGN_FLAGS[@]}" "$APP"
 codesign --verify --strict "$APP/Contents/Helpers/resolute"
 codesign --verify --strict "$APP"
 cp "$APP/Contents/Helpers/resolute" dist/resolute
 
 echo "Built $APP and dist/resolute (version $VERSION, build $BUILD), signed with: $SIGN_IDENTITY"
+if (( BUILD_IS_COUNTED == 0 )); then
+  echo "Build 1 stands in for the number of commits, which a shallow clone or a folder outside git can't count."
+fi

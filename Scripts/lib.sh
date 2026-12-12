@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Shared functions for install.sh, uninstall.sh and release.sh. Callers set BUNDLE_ID and
-# source this file before calling quit_and_wait.
+# Shared functions for the scripts beside it. Callers set BUNDLE_ID and source this file
+# before calling quit_and_wait.
 
 # How long to wait for the app to quit, and how often to check, in seconds; and how long
 # the app gets to turn Launch at Login off. Overridable so tests don't wait them out.
@@ -106,4 +106,15 @@ release_notes() {
       for (i = first; i <= last; i++) print lines[i]
     }
   ' "$2"
+}
+
+# Prints the build number of the checkout in the current directory: the number of its
+# commits. Fails where they can't be counted: in a shallow clone, as CI checks out, and
+# outside a git checkout of its own, as in a source archive.
+build_number() {
+  local top
+  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$top" && "$top" -ef "$PWD" ]] || return 1
+  [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == "false" ]] || return 1
+  git rev-list --count HEAD 2>/dev/null
 }
