@@ -59,9 +59,10 @@ enum SharpScalingText {
         locale: Locale = .current
     ) -> String {
         let count = sizes == 1 ? "1 size" : "\(sizes) sizes"
+        let them = sizes == 1 ? "it" : "them"
         let removing = restoresFileFromBefore
-            ? "Removing them puts back the file from before."
-            : "Removing them keeps the rest of the file, which changed since."
+            ? "Removing \(them) puts back the file from before."
+            : "Removing \(them) keeps the rest of the file, which changed since."
         return "\(count), added \(day(of: saved, now: now, timeZone: timeZone, locale: locale)) at "
             + "\(time(of: saved, timeZone: timeZone, locale: locale)). \(removing)"
     }

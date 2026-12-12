@@ -6,8 +6,8 @@ import SwiftUI
 /// A connected display's Resolution tab: Larger Text ↔ More Space, the refresh rate and All
 /// Modes for a Retina display (Figma 31:5); Sharp Scaling, the resolution and the refresh
 /// rate for a standard one (Figma 62:1020), and once its sharp sizes are in, the stops with
-/// a Sharp Scaling row (67:2175). Every choice switches at once, through the app model, as
-/// asked from the window.
+/// a Sharp Scaling row (67:2175); `ResolutionChoices.groupRows` says which rows the group
+/// has. Every choice switches at once, through the app model, as asked from the window.
 struct ResolutionTab: View {
     let model: AppModel
     let display: Display
@@ -15,26 +15,28 @@ struct ResolutionTab: View {
     var body: some View {
         let facts = model.facts(for: display)
         let sharpScaling = model.sharpScaling.placement(for: display)
+        let stops = model.stops(for: display)
         // On screen whenever Sharp Scaling is off or saved, so its setup sheet can open.
         if sharpScaling == .section {
             SharpScalingSection(model: model, display: display)
         }
-        if let stops = model.stops(for: display) {
+        if let stops {
             StopsSection(model: model, display: display, stops: stops)
-            if sharpScaling == .row {
-                FormGroup {
+        }
+        FormGroup {
+            ForEach(ResolutionChoices.groupRows(hasStops: stops != nil, sharpScaling: sharpScaling), id: \.self) { row in
+                switch row {
+                case .resolution:
+                    StandardResolutionRow(model: model, display: display, facts: facts)
+                case .sharpScaling:
                     SharpScalingRow(model: model, display: display)
+                case .refreshRate:
                     RefreshRateRow(model: model, display: display, facts: facts)
                 }
-            } else {
-                RefreshRateGroup(model: model, display: display, facts: facts)
             }
+        }
+        if stops != nil {
             AllModesSection(model: model, display: display)
-        } else {
-            FormGroup {
-                StandardResolutionRow(model: model, display: display, facts: facts)
-                RefreshRateRow(model: model, display: display, facts: facts)
-            }
         }
     }
 }
@@ -62,19 +64,6 @@ private struct StopsSection: View {
         )
         .onAppear { optionKey.start() }
         .onDisappear { optionKey.stop() }
-    }
-}
-
-/// Refresh Rate in a group of its own.
-private struct RefreshRateGroup: View {
-    let model: AppModel
-    let display: Display
-    let facts: DisplayFacts
-
-    var body: some View {
-        FormGroup {
-            RefreshRateRow(model: model, display: display, facts: facts)
-        }
     }
 }
 

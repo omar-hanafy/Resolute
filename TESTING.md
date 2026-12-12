@@ -86,6 +86,7 @@ The automated tests can't see the screen, so these checks need a person, and som
 - [ ] After reconnecting, the page says Sharp Scaling is ready (or which sizes macOS skipped), the card shows Larger Text ↔ More Space with the Sharp badge, and with "Switch to the sharp … when it's ready" the monitor switched once, with Undo in the panel.
 - [ ] With that switch asked for, a monitor moved to another resolution before the reconnect stays at it afterwards, and the page offers the sharp size instead. Of two identical monitors, only the one set up from switches.
 - [ ] Remove… (or Undo Setup… before the reconnect) puts the file from before back. `resolute scaling status -d <monitor>` agrees with the page at each step.
+- [ ] With a single size added (Add 1 Size…), the Resolution tab keeps its Resolution pop-up after the reconnect and still has the Sharp Scaling row with Remove….
 
 ### Settings
 

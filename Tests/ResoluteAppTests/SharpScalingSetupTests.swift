@@ -82,6 +82,8 @@ import Testing
             == "Saved at 9:42: 1600 × 900, 1920 × 1080 and 2048 × 1152. macOS reads the override file when the display connects.")
         #expect(SharpScalingText.rowHelp(sizes: 5, saved: saved, restoresFileFromBefore: true, now: saved, timeZone: utc, locale: british)
             == "5 sizes, added today at 9:42. Removing them puts back the file from before.")
+        #expect(SharpScalingText.rowHelp(sizes: 1, saved: saved, restoresFileFromBefore: true, now: saved, timeZone: utc, locale: british)
+            == "1 size, added today at 9:42. Removing it puts back the file from before.")
         #expect(SharpScalingText.waitingBanner(display: "ASUS PA278QV", sizes: 5).message.hasPrefix("Five sharp sizes are saved."))
     }
 

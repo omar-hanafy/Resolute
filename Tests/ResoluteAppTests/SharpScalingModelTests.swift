@@ -225,6 +225,52 @@ struct FailingRunner: CommandRunning {
         #expect(!sharp.isSharp(try asus()))
     }
 
+    // MARK: - Remove… on the Resolution tab
+
+    /// The Sharp Scaling row, with Remove…, is in the tab's group whenever the sizes are in
+    /// use: under the stops of a display with sizes to step through, and under the Resolution
+    /// pop-up of one without.
+    @Test func keepsTheSharpScalingRowWhateverTheDisplayOffers() {
+        #expect(ResolutionChoices.groupRows(hasStops: true, sharpScaling: .row) == [.sharpScaling, .refreshRate])
+        #expect(ResolutionChoices.groupRows(hasStops: false, sharpScaling: .row) == [.resolution, .sharpScaling, .refreshRate])
+        #expect(ResolutionChoices.groupRows(hasStops: true, sharpScaling: nil) == [.refreshRate])
+        #expect(ResolutionChoices.groupRows(hasStops: false, sharpScaling: .section) == [.resolution, .refreshRate])
+    }
+
+    /// One sharp size makes no Larger Text ↔ More Space, so the page keeps the Resolution
+    /// pop-up. Remove… is there all the same, also after a relaunch, when no banner is.
+    @Test func offersRemoveForASingleSharpSize() async throws {
+        let shown = try asus()
+        #expect(await sharp.turnOn(for: shown, sizes: [Self.native], switchTo: nil))
+        reconnect(offering: [Self.native])
+        var display = try asus()
+        #expect(sharp.placement(for: display) == .row)
+        #expect(model.stops(for: display) == nil)
+        #expect(ResolutionChoices.groupRows(hasStops: false, sharpScaling: sharp.placement(for: display)).contains(.sharpScaling))
+
+        let relaunched = Self.makeModel(service: service, preferences: preferences, errors: errors, root: root)
+        display = try #require(relaunched.displays.first { $0.id == Self.asus.id })
+        #expect(relaunched.sharpScaling.banner(for: display) == nil)
+        let rows = ResolutionChoices.groupRows(
+            hasStops: relaunched.stops(for: display) != nil, sharpScaling: relaunched.sharpScaling.placement(for: display)
+        )
+        #expect(rows == [.resolution, .sharpScaling, .refreshRate])
+        #expect(await relaunched.sharpScaling.turnOff(for: display))
+        #expect(!FileManager.default.fileExists(atPath: installedFile.path(percentEncoded: false)))
+    }
+
+    /// macOS kept one of the five sizes, and Remove Skipped Sizes left that one.
+    @Test func offersRemoveOnceTheSkippedSizesLeaveOne() async throws {
+        try stageSetup()
+        reconnect(offering: [Self.sizes[0]])
+        let partial = try asus()
+        #expect(sharp.banner(for: partial)?.action == .removeSkippedSizes)
+        #expect(await sharp.removeSkippedSizes(on: partial))
+        let display = try asus()
+        let rows = ResolutionChoices.groupRows(hasStops: model.stops(for: display) != nil, sharpScaling: sharp.placement(for: display))
+        #expect(rows == [.resolution, .sharpScaling, .refreshRate])
+    }
+
     // MARK: - The switch after the reconnect
 
     @Test func switchesToTheSharpSizeOnceAfterTheReconnect() throws {
@@ -490,7 +536,8 @@ struct FailingRunner: CommandRunning {
         let dialog = try await screen.dialog()
         #expect(requests.isAsking)
         reconnect(offering: Self.sizes)
-        #expect(sharp.stage(for: try asus()) != nil)
+        let back = try asus()
+        #expect(sharp.banner(for: back)?.action == .useSharpVersion)
         #expect(service.changes.isEmpty)
 
         dialog.revert()
