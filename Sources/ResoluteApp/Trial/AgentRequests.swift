@@ -9,7 +9,9 @@ import ResoluteKit
 /// The command has already switched and puts the previous mode back itself unless a person
 /// keeps the new one, and it writes History, so the app only asks. One request is up at a
 /// time, never while the app's own trial question is; while one is up the app model starts
-/// no trial of its own (it checks `isAsking`).
+/// no trial of its own (it checks `isAsking`). A command learns that at `hello`, before it
+/// switches: while a question is up, or the app is switching a display itself, it is told
+/// the app is busy and changes nothing.
 @MainActor
 @Observable
 final class AgentRequests {
@@ -17,6 +19,10 @@ final class AgentRequests {
     enum Refusal {
         static let busy = "Resolute is already asking about another display setting"
         static let appTrial = "Resolute is already asking about a display setting chosen in the app"
+        /// What `hello` hears while the app's own question is up, and while the app switches
+        /// a display, which is when that question may be about to come up.
+        static let appTrialNow = "\(appTrial). Try again once that is answered."
+        static let switching = "Resolute is changing a display setting right now. Try again in a moment."
         static let withdrawn = "the request was withdrawn"
         static let quitting = "Resolute is quitting"
         /// Settings › Command Line & Agents › Hidden modes asked for from the command line is
@@ -33,6 +39,7 @@ final class AgentRequests {
     @ObservationIgnored private let trialSeconds: @MainActor () -> Int
     @ObservationIgnored private let allowsHiddenModes: @MainActor () -> Bool
     @ObservationIgnored private let isAppTrialUp: @MainActor () -> Bool
+    @ObservationIgnored private let isAppSwitching: @MainActor () -> Bool
     @ObservationIgnored private let present: @MainActor (TrialDialogModel) -> @MainActor () -> Void
     @ObservationIgnored private let showOutcome: @MainActor (TrialOutcome, TrialQuestion) -> Void
     @ObservationIgnored private let restore: @MainActor (ConfirmHiddenModeRequest) -> Void
@@ -44,6 +51,10 @@ final class AgentRequests {
     /// Whether the person allows hidden modes from the command line, as the server's queue
     /// reads it for `hello`, kept up to date from `allowsHiddenModes` on the main thread.
     @ObservationIgnored private let advertisedAllowance = OSAllocatedUnfairLock(initialState: true)
+    /// Why the app can't ask right now for a reason of its own, as the server's queue reads
+    /// it for `hello`: its own question is up, or it is switching a display. Kept up to date
+    /// on the main thread, at once when a switch starts or ends (`appSwitchingChanged()`).
+    @ObservationIgnored private let advertisedBusy = OSAllocatedUnfairLock<String?>(initialState: nil)
     @ObservationIgnored private var trialLengthObservation: ObservationLoop?
     /// The last request a person kept, so a command that vanishes right after is not undone;
     /// nil again once the same request comes again.
@@ -57,6 +68,7 @@ final class AgentRequests {
     ///   - allowsHiddenModes: whether the person allows hidden modes from the command line;
     ///     when not, `hello` turns the command away before it changes anything.
     ///   - isAppTrialUp: whether the app's own Keep/Revert question is up.
+    ///   - isAppSwitching: whether the app is switching a display, with or without a trial.
     ///   - present: shows a dialog and returns what closes it (`TrialDialog.present`).
     ///   - showOutcome: the notice after a person answered (`TrialNotice.show`).
     ///   - restore: puts the previous mode back after a command vanished without a word.
@@ -66,6 +78,7 @@ final class AgentRequests {
         trialSeconds: @escaping @MainActor () -> Int,
         allowsHiddenModes: @escaping @MainActor () -> Bool = { true },
         isAppTrialUp: @escaping @MainActor () -> Bool,
+        isAppSwitching: @escaping @MainActor () -> Bool = { false },
         present: @escaping @MainActor (TrialDialogModel) -> @MainActor () -> Void = { TrialDialog.present($0) },
         showOutcome: @escaping @MainActor (TrialOutcome, TrialQuestion) -> Void = { TrialNotice.show($0, $1) },
         restore: @escaping @MainActor (ConfirmHiddenModeRequest) -> Void = { _ in },
@@ -75,6 +88,7 @@ final class AgentRequests {
         self.trialSeconds = trialSeconds
         self.allowsHiddenModes = allowsHiddenModes
         self.isAppTrialUp = isAppTrialUp
+        self.isAppSwitching = isAppSwitching
         self.present = present
         self.showOutcome = showOutcome
         self.restore = restore
@@ -88,8 +102,10 @@ final class AgentRequests {
             trialSeconds: { Int(model.preferences.trialLength.duration) },
             allowsHiddenModes: { model.preferences.commandLineHiddenModes == .ask },
             isAppTrialUp: { model.trial.question != nil },
+            isAppSwitching: { model.modeChanges.isChangingMode },
             restore: { [weak model] request in model.map { AgentRequests.restorePreviousMode(of: request, in: $0) } }
         )
+        model.modeChanges.onSwitchingChanged = { [weak self] in self?.appSwitchingChanged() }
     }
 
     // MARK: Listening
@@ -103,17 +119,20 @@ final class AgentRequests {
         guard server == nil else { return }
         let lock = advertisedTrialSeconds
         let allowance = advertisedAllowance
+        let busy = advertisedBusy
         trialLengthObservation = ObservationLoop { [weak self] in
             guard let self else { return }
             let seconds = trialSeconds()
             let allows = allowsHiddenModes()
             lock.withLock { $0 = seconds }
             allowance.withLock { $0 = allows }
+            appSwitchingChanged()
         }
         let server = AgentChannelServer(
             socket: socket,
             trialSeconds: { lock.withLock { $0 } },
             refusal: { allowance.withLock { $0 } ? nil : Refusal.notAllowed },
+            busy: { busy.withLock { $0 } },
             handler: { [weak self] request in
                 let arrived = ContinuousClock.now
                 guard let self else { return .reverted(because: Refusal.quitting) }
@@ -133,6 +152,16 @@ final class AgentRequests {
             trialLengthObservation?.cancel()
             trialLengthObservation = nil
         }
+    }
+
+    /// Takes up, for `hello`, whether the app's own question is up or the app is switching.
+    /// The observation above follows both, but only at the main run loop's next turn, and a
+    /// switch holds the main thread until its question is up: the mode change coordinator
+    /// calls this as a switch starts and ends, so a command that says hello meanwhile is
+    /// already told the app is busy.
+    func appSwitchingChanged() {
+        let reason: String? = isAppTrialUp() ? Refusal.appTrialNow : isAppSwitching() ? Refusal.switching : nil
+        advertisedBusy.withLock { $0 = reason }
     }
 
     /// Stops listening. A request under way is dropped and its dialog closes; its command

@@ -33,6 +33,9 @@ public enum ResoluteError: Error, Equatable, Sendable {
     case displayDidNotReturn(display: String)
     /// The display showed another mode than the one on trial when the person answered.
     case displayChangedDuringTrial(display: String)
+    /// The app has a Keep/Revert question up or on its way, so a hidden mode can't be tried
+    /// now; why, in the app's words.
+    case appBusy(String)
 }
 
 extension ResoluteError: LocalizedError {
@@ -92,6 +95,8 @@ extension ResoluteError: LocalizedError {
             "\(display) did not come back in time, so its previous mode was not restored. Logging out brings back the mode macOS saved for it."
         case .displayChangedDuringTrial(let display):
             "\(display) was showing another mode when you answered, so the mode on trial was not kept."
+        case .appBusy(let reason):
+            "\(reason) No display settings changed."
         }
     }
 }

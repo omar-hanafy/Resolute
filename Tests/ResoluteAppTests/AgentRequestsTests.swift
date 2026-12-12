@@ -13,6 +13,7 @@ final class FakeTrialScreen {
     var outcomes: [(TrialOutcome, TrialQuestion)] = []
     var restored: [ConfirmHiddenModeRequest] = []
     var isAppTrialUp = false
+    var isAppSwitching = false
     var allowsHiddenModes = true
     var trialSeconds = 15
 
@@ -22,6 +23,7 @@ final class FakeTrialScreen {
             trialSeconds: { self.trialSeconds },
             allowsHiddenModes: { self.allowsHiddenModes },
             isAppTrialUp: { self.isAppTrialUp },
+            isAppSwitching: { self.isAppSwitching },
             present: { model in
                 self.shown.append(model)
                 return { self.closed += 1 }
@@ -544,6 +546,70 @@ final class FakeTrialScreen {
         #expect(service.changes.count == switches)
         #expect(service.currentModeID(of: dell.id) == chosen.modeID)
         #expect(model.historyEntries.first?.outcome == .reverted(.displayChanged))
+    }
+
+    /// Through the real socket: a command that says hello while the app has its own
+    /// question up, or is switching a display, hears that the app is busy, so it changes
+    /// nothing; so does one that says hello while another command's dialog is up.
+    @Test func tellsACommandAtHelloThatTheAppIsBusy() async throws {
+        let folder = try agentSocketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = folder.appending(path: "agent.sock")
+        let requests = screen.requests(socket: socket, clock: clock)
+        requests.start()
+        defer { requests.stop() }
+        let client = AgentChannelClient(socket: socket)
+        screen.isAppSwitching = true
+        requests.appSwitchingChanged()
+        #expect(await onOwnThread { client.checkApp() } == .busy(AgentRequests.Refusal.switching))
+        screen.isAppTrialUp = true
+        requests.appSwitchingChanged()
+        #expect(await onOwnThread { client.checkApp() } == .busy(AgentRequests.Refusal.appTrialNow))
+        screen.isAppTrialUp = false
+        screen.isAppSwitching = false
+        requests.appSwitchingChanged()
+        // Free: a command asks, and while its dialog is up the next one is kept away.
+        let request = request
+        let progress = Task.detached { () -> PendingAnswer.Progress in
+            guard let pending = try? client.greet().greeting?.ask(request) else { return .failed(.closedWithoutAnswer) }
+            return pending.waitForAnswer(until: .now + .seconds(30))
+        }
+        let dialog = try await screen.dialog()
+        #expect(await onOwnThread { client.checkApp() } == .busy(AgentChannel.Busy.asking))
+        dialog.revert()
+        #expect(await progress.value == .answered(.revertedByPerson))
+    }
+
+    /// The app's own trial holds the main thread from its switch until its question is
+    /// answered, so no observer gets a turn in between: a command that says hello then must
+    /// be told already, and the app is free again once the trial is over.
+    @Test func isBusyForACommandFromTheMomentTheAppStartsATrial() async throws {
+        // Short, for the socket's path.
+        let root = URL(filePath: "/tmp", directoryHint: .isDirectory).appending(path: "rt-" + UUID().uuidString.prefix(8), directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = FakeDisplayService()
+        let scratch = ScratchDefaults()
+        let answers = TrialAnswers()
+        let model = AppModelTests.makeModel(
+            service: service, preferences: Preferences(defaults: scratch.defaults), answers: answers, overridesRoot: root
+        )
+        let requests = AgentRequests(model: model)
+        model.agentRequests = requests
+        requests.start()
+        defer { requests.stop() }
+        try #require(requests.isListening)
+        let client = AgentChannelClient(socket: model.support.agentSocket)
+        var heardWhileAsking: AgentChannelClient.AppStatus?
+        answers.whileAsking = { heardWhileAsking = client.checkApp() }
+        let dell = FakeDisplayService.dell
+        let hidden = try #require(dell.modes.first { $0.origin == .hidden })
+        model.apply(hidden, to: dell)
+        #expect(answers.questions.count == 1)
+        #expect(heardWhileAsking == .busy(AgentRequests.Refusal.switching))
+        guard case .ready = await onOwnThread({ client.checkApp() }) else {
+            Issue.record("The app stayed busy after its trial ended")
+            return
+        }
     }
 
     /// Through the real socket: `hello` tells the app's trial length, and a person's Keep

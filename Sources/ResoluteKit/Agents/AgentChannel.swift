@@ -6,11 +6,15 @@ import os
 ///
 /// JSON lines over a Unix domain socket at `SupportLocations.agentSocket`. Every message is
 /// one JSON object on one line and carries the protocol version. A connection carries one
-/// request. `hello` is answered with `ready` at once, so the command learns that the app is
-/// there before it changes anything. `confirmHiddenMode` is answered once a person decides
-/// or the trial runs out; until then the command may send `dismiss` on the same connection,
-/// and the app closes its dialog. Only the person who owns the support folder can connect:
-/// the folder is private, the socket is 0600 and each side checks the other's user ID.
+/// request, which `hello` may come before. `hello` is answered at once, so the command
+/// learns that the app is there, and free to ask, before it changes anything. A command
+/// that heard `ready` keeps its connection while it switches and asks on it: until it has,
+/// or has closed the connection, any other command that says hello is told the app is busy
+/// and changes nothing, as it is while a Keep/Revert question is up. `confirmHiddenMode` is
+/// answered once a person decides or the trial runs out; until then the command may send
+/// `dismiss` on the same connection, and the app closes its dialog. Only the person who
+/// owns the support folder can connect: the folder is private, the socket is 0600 and each
+/// side checks the other's user ID.
 public enum AgentChannel {
     /// Written in every message. A side that receives another version says so instead of
     /// guessing what the other side meant.
@@ -23,6 +27,14 @@ public enum AgentChannel {
     public static let defaultTrialSeconds = 15
 
     static let log = Logger(subsystem: ResoluteLog.subsystem, category: "agents")
+
+    /// Why a command that says hello may not start a trial now, in the words it shows.
+    public enum Busy {
+        /// Another command's Keep/Revert question is up.
+        public static let asking = "Resolute is already asking about another display setting. Try again once that is answered."
+        /// Another command heard `ready` and has yet to ask.
+        public static let aboutToAsk = "Resolute is about to ask about another display setting. Try again once that is answered."
+    }
 
     /// Why the command no longer needs an answer.
     public enum DismissReason: String, Codable, Sendable {
@@ -63,7 +75,8 @@ public enum AgentChannel {
             case unsupportedVersion
             /// The message could not be read, or asked for something out of bounds.
             case badRequest
-            /// The app is answering as many requests as it takes at once.
+            /// The app is answering as many requests as it takes at once, or a Keep/Revert
+            /// question is up or on its way, so a command that says hello may change nothing.
             case busy
             /// The person doesn't allow hidden modes asked for from the command line (Resolute's
             /// Settings › Command Line & Agents), so nothing may change.

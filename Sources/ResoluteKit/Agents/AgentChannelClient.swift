@@ -14,6 +14,9 @@ public struct AgentChannelClient: Sendable {
         /// The app turned the request away: the person doesn't allow hidden modes from the
         /// command line. Why, in words.
         case refused(String)
+        /// The app is there but a Keep/Revert question is up or on its way, so nothing may
+        /// change now. Why, in words.
+        case busy(String)
     }
 
     public var socket: URL
@@ -30,30 +33,55 @@ public struct AgentChannelClient: Sendable {
         self.answerGrace = answerGrace
     }
 
-    /// Says hello, before anything changes, to learn whether the app is there to ask and how
-    /// long its trial lasts.
+    /// Says hello to learn whether the app is there to ask and how long its trial lasts,
+    /// and lets go of it again. A command about to switch uses `greet()`.
     public func checkApp() -> AppStatus {
+        let (status, greeting) = greet()
+        greeting?.close()
+        return status
+    }
+
+    /// Says hello, before anything changes. When the app is ready, the greeting keeps the
+    /// connection: while it is open the app tells no other command `ready`, so the mode this
+    /// command is about to try is the only one a person is asked about.
+    public func greet() -> (status: AppStatus, greeting: Greeting?) {
         let deadline = ContinuousClock.now + responseTimeout
         do {
             let descriptor = try connect(until: deadline)
-            defer { close(descriptor) }
-            try Self.send(.hello, on: descriptor, until: deadline)
-            var buffer = LineBuffer()
-            switch try Self.reply(on: descriptor, into: &buffer, until: deadline) {
-            case .ready(let ready):
-                return .ready(ready)
-            case .error(let problem) where problem.code == .refused:
-                return .refused(problem.message)
-            case .error(let problem):
-                return .unavailable(problem.message)
-            case .answer:
-                return .unavailable("Resolute answered a question it was not asked.")
+            do {
+                try Self.send(.hello, on: descriptor, until: deadline)
+                var buffer = LineBuffer()
+                switch try Self.reply(on: descriptor, into: &buffer, until: deadline) {
+                case .ready(let ready):
+                    return (.ready(ready), Greeting(ready: ready, client: self, descriptor: descriptor))
+                case .error(let problem):
+                    close(descriptor)
+                    return (Self.status(for: problem), nil)
+                case .answer:
+                    close(descriptor)
+                    return (.unavailable("Resolute answered a question it was not asked."), nil)
+                }
+            } catch {
+                close(descriptor)
+                throw error
             }
         } catch AgentChannelError.appNotRunning {
-            return .notRunning
+            return (.notRunning, nil)
+        } catch AgentChannelError.refused(let problem) {
+            // The app's reason came before `hello` went out.
+            return (Self.status(for: problem), nil)
         } catch {
             AgentChannel.log.error("Resolute could not be asked: \(error.localizedDescription, privacy: .public)")
-            return .unavailable(error.localizedDescription)
+            return (.unavailable(error.localizedDescription), nil)
+        }
+    }
+
+    /// What the app's reason for not saying `ready` means for the command.
+    static func status(for problem: AgentChannel.Problem) -> AppStatus {
+        switch problem.code {
+        case .refused: .refused(problem.message)
+        case .busy: .busy(problem.message)
+        case .unsupportedVersion, .badRequest: .unavailable(problem.message)
         }
     }
 
@@ -126,6 +154,53 @@ public struct AgentChannelClient: Sendable {
                 guard UnixSocket.waitUntilReadable(descriptor, until: deadline) else { throw AgentChannelError.timedOut }
             }
         }
+    }
+}
+
+/// The app's `ready`, and the connection it came on. The command switches, then asks on
+/// it; closing it without asking tells the app that no question is coming.
+public final class Greeting {
+    public let ready: AgentChannel.Ready
+    public let client: AgentChannelClient
+    private var descriptor: Int32?
+
+    init(ready: AgentChannel.Ready, client: AgentChannelClient, descriptor: Int32) {
+        self.ready = ready
+        self.client = client
+        self.descriptor = descriptor
+    }
+
+    deinit {
+        close()
+    }
+
+    /// Sends `request` and returns it open, for the answer to be awaited. An app that has
+    /// let go of the connection meanwhile, because the switch took longer than it waits,
+    /// is asked on a new one.
+    public func ask(_ request: ConfirmHiddenModeRequest) throws -> PendingAnswer {
+        try request.validate()
+        guard let descriptor, !UnixSocket.isClosedByPeer(descriptor) else {
+            close()
+            return try client.ask(request)
+        }
+        self.descriptor = nil
+        do {
+            try AgentChannelClient.send(.confirmHiddenMode(request), on: descriptor, until: .now + client.responseTimeout)
+        } catch {
+            Darwin.close(descriptor)
+            throw error
+        }
+        AgentChannel.log.notice("""
+            Asked Resolute to confirm mode \(request.modeID) on \(request.display.name, privacy: .public) \
+            for \(request.requester.name, privacy: .public)
+            """)
+        return PendingAnswer(descriptor: descriptor)
+    }
+
+    public func close() {
+        guard let descriptor else { return }
+        self.descriptor = nil
+        Darwin.close(descriptor)
     }
 }
 

@@ -285,6 +285,68 @@ import Testing
         #expect(app.log.requests.isEmpty)
     }
 
+    /// The app has a question of its own up: the command changes nothing, and does not ask
+    /// in the terminal either, since its mode would go over the one being asked about.
+    @Test func changesNothingWhileTheAppIsBusy() async throws {
+        let service = FakeDisplays([Sample.monitor])
+        let reason = "Resolute is already asking about a display setting chosen in the app. Try again once that is answered."
+        let app = try FakeApp(busy: reason) { _ in .keptByPerson }
+        defer { app.close() }
+        let prompts = Prompts(answer: .keep)
+        let transcript = Transcript()
+        let result = await run(arguments, in: context(transcript, on: service, app: app.client, terminal: true, prompts: prompts))
+        #expect(result.code == 1)
+        #expect(result.message == "Error: \(reason) No display settings changed.")
+        #expect(service.changes.isEmpty)
+        #expect(app.log.requests.isEmpty)
+        #expect(prompts.count == 0)
+        #expect(transcript.errors.isEmpty)
+    }
+
+    /// A second command while the first one's question is up used to switch first and be
+    /// turned away after: its revert then put back the first command's mode, which nobody
+    /// had kept. Now it is turned away at hello, and the first trial ends as its answer says.
+    @Test func aSecondCommandChangesNothingWhileTheFirstIsBeingAsked() async throws {
+        let service = FakeDisplays([Sample.monitor])
+        let answered = Latch()
+        let app = try FakeApp { _ in
+            await answered.wait()
+            return .revertedByPerson
+        }
+        defer { app.close() }
+        let first = Transcript()
+        let firstContext = context(first, on: service, app: app.client)
+        async let firstResult = run(["set", "--mode-id", "91", "--allow-hidden", "-d", "dell"], in: firstContext)
+        #expect(await eventually { app.log.requests.count == 1 })
+        let second = await run(["set", "--mode-id", "90", "--allow-hidden", "-d", "dell"], in: context(Transcript(), on: service, app: app.client))
+        #expect(second.code == 1)
+        #expect(second.message == "Error: \(AgentChannel.Busy.asking) No display settings changed.")
+        #expect(service.changes == [.init(displayID: 2, modeID: 91, scope: .session)])
+        answered.open()
+        #expect(await firstResult.code == 0)
+        #expect(service.changes == [
+            .init(displayID: 2, modeID: 91, scope: .session), .init(displayID: 2, modeID: 1, scope: .session),
+        ])
+        #expect(app.log.requests.count == 1)
+    }
+
+    /// A command whose switch fails never asks. It lets go of the app as it ends, so the
+    /// next command is not kept waiting.
+    @Test func letsGoOfTheAppWhenTheSwitchFails() async throws {
+        // Mode 91 reports success and never shows, as SkyLight does for a mode the display refuses.
+        let service = FakeDisplays([Sample.monitor], ignoring: [91])
+        let app = try FakeApp { _ in .keptByPerson }
+        defer { app.close() }
+        let failed = await run(arguments, in: context(Transcript(), on: service, app: app.client))
+        #expect(failed.code == 1)
+        #expect(app.log.requests.isEmpty)
+        let client = app.client
+        #expect(await eventually {
+            if case .ready = client.checkApp() { return true }
+            return false
+        })
+    }
+
     @Test func changesNothingWithNeitherTheAppNorATerminal() async {
         let service = FakeDisplays([Sample.monitor])
         let nothing = AgentChannelClient(socket: shortFolder().appending(path: "agent.sock"))
@@ -404,6 +466,22 @@ private final class Prompts: @unchecked Sendable {
     }
 }
 
+/// A dialog's answer, held back until the test gives it.
+private final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+
+    func open() {
+        lock.withLock { isOpen = true }
+    }
+
+    func wait() async {
+        while !lock.withLock({ isOpen }), !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+}
+
 /// Values recorded from any thread.
 private final class Recorder<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
@@ -440,7 +518,7 @@ private final class FakeApp: Sendable {
     let log: DialogLog
 
     init(
-        trialSeconds: Int = 15, refusal: String? = nil,
+        trialSeconds: Int = 15, refusal: String? = nil, busy: String? = nil,
         dialog: @escaping @Sendable (ConfirmHiddenModeRequest) async -> ConfirmHiddenModeResponse
     ) throws {
         let folder = shortFolder()
@@ -450,6 +528,7 @@ private final class FakeApp: Sendable {
         server = AgentChannelServer(
             socket: folder.appending(path: "agent.sock"), appVersion: "test", trialSeconds: { trialSeconds },
             refusal: { refusal },
+            busy: { busy },
             handler: { request in
                 log.receive(request)
                 let response = await dialog(request)

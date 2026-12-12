@@ -138,9 +138,9 @@ struct SetCommand: ParsableCommand, ContextCommand {
             // Until the trial is over, Ctrl-C answers it rather than leaving the mode in place.
             try context.interrupts.catchingControlC {
                 var request: ConfirmHiddenModeRequest?
-                if case .app(_, let trialSeconds) = asker {
+                if case .app(let greeting) = asker {
                     let asked = ConfirmHiddenModeRequest(
-                        display: display, trying: mode, previous: display.currentMode, trialSeconds: trialSeconds,
+                        display: display, trying: mode, previous: display.currentMode, trialSeconds: greeting.ready.trialSeconds,
                         requester: context.requester()
                     )
                     context.writeError("Trying \(asked.mode) on \(display.name) (hidden mode).")
@@ -360,8 +360,10 @@ struct SetCommand: ParsableCommand, ContextCommand {
 extension SetCommand {
     /// Who keeps or reverts a hidden mode on trial.
     enum Asker {
-        /// The app's dialog on the display being tried, which counts down `trialSeconds`.
-        case app(AgentChannelClient, trialSeconds: Int)
+        /// The app's dialog on the display being tried, which counts down the trial length
+        /// the app's greeting gave. The greeting's connection is kept until the command
+        /// asks, so the app lets no other command switch meanwhile.
+        case app(Greeting)
         /// The prompt in this terminal.
         case terminal
     }
@@ -393,13 +395,18 @@ extension SetCommand {
     static func asker(in context: CommandContext) throws -> Asker {
         var appProblem: String?
         if let app = context.app {
-            switch app.checkApp() {
-            case .ready(let ready): return .app(app, trialSeconds: ready.trialSeconds)
-            case .notRunning: break
+            let (status, greeting) = app.greet()
+            if let greeting { return .app(greeting) }
+            switch status {
+            case .ready, .notRunning: break
             case .unavailable(let reason): appProblem = reason
             case .refused(let reason):
                 // The person's choice in Resolute holds in a terminal too.
                 throw ResoluteError.usage("\(reason) No display settings changed.")
+            case .busy(let reason):
+                // Nor is the terminal asked: a switch now would go over the mode that
+                // question is about, and its revert would put back a mode nobody kept.
+                throw ResoluteError.appBusy(reason)
             }
         }
         guard context.canConfirmHiddenMode else {
@@ -416,8 +423,8 @@ extension SetCommand {
     }
 
     static func ask(_ asker: Asker, about request: ConfirmHiddenModeRequest?, in context: CommandContext) -> Answer {
-        guard case .app(let app, _) = asker, let request else { return askInTerminal(context) }
-        return askApp(app, request, in: context)
+        guard case .app(let greeting) = asker, let request else { return askInTerminal(context) }
+        return askApp(greeting, request, in: context)
     }
 
     static func askInTerminal(_ context: CommandContext) -> Answer {
@@ -434,13 +441,17 @@ extension SetCommand {
     /// Asks the app to show its dialog on the display, then waits for a person's answer, the
     /// end of the trial or Ctrl-C, whichever comes first. Anything but a person's Keep
     /// reverts; the app is told when its dialog is no longer needed.
-    static func askApp(_ app: AgentChannelClient, _ request: ConfirmHiddenModeRequest, in context: CommandContext) -> Answer {
+    static func askApp(_ greeting: Greeting, _ request: ConfirmHiddenModeRequest, in context: CommandContext) -> Answer {
+        let app = greeting.client
         let noAnswer = "no answer in \(request.trialSeconds) s"
         // Ctrl-C during the switch: the mode goes back without a dialog.
-        guard context.interrupts.wait(0) != .interrupted else { return .reverted("interrupted") }
+        guard context.interrupts.wait(0) != .interrupted else {
+            greeting.close()
+            return .reverted("interrupted")
+        }
         let pending: PendingAnswer
         do {
-            pending = try app.ask(request)
+            pending = try greeting.ask(request)
         } catch {
             // The app quit after it said hello.
             guard context.canConfirmHiddenMode else {

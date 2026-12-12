@@ -5,6 +5,12 @@ import Foundation
 /// once, and hands each `confirmHiddenMode` to `handler`, which shows the dialog on the
 /// display being tried and returns the person's answer.
 ///
+/// A command switches after `ready` and asks only then, so `ready` is said to one command at
+/// a time: while a request is being answered, while a command that heard `ready` still holds
+/// its connection without having asked, and while `busy` gives a reason of the app's own,
+/// `hello` is answered busy and the command changes nothing. Otherwise its mode would go
+/// over the one being asked about, and its revert would put back a mode nobody kept.
+///
 /// Each request's handler runs in a task of its own. The handler counts down
 /// `request.trialSeconds`, the length the command asked for and waits for. When the command
 /// dismisses the request, or its connection closes, the task is cancelled: the handler
@@ -27,11 +33,19 @@ public final class AgentChannelServer: @unchecked Sendable {
         /// How long after its trial a handler may still answer, before the request is
         /// answered as unanswered and the handler cancelled.
         public var answerGrace: Duration
+        /// How long a command that heard `ready` may hold its connection before it asks. A
+        /// switch takes a second or two; past this the connection is closed, so a command
+        /// that hangs can't keep others away, and one that asks late asks on a new one.
+        public var askWindow: Duration
 
-        public init(requestTimeout: Duration = .seconds(5), maximumConnections: Int = 8, answerGrace: Duration = .seconds(30)) {
+        public init(
+            requestTimeout: Duration = .seconds(5), maximumConnections: Int = 8, answerGrace: Duration = .seconds(30),
+            askWindow: Duration = .seconds(10)
+        ) {
             self.requestTimeout = requestTimeout
             self.maximumConnections = maximumConnections
             self.answerGrace = answerGrace
+            self.askWindow = askWindow
         }
     }
 
@@ -39,6 +53,8 @@ public final class AgentChannelServer: @unchecked Sendable {
     private final class Connection {
         enum State {
             case awaitingRequest
+            /// Heard `ready`: the command is switching and asks next, on this connection.
+            case greeted
             case answering(ConfirmHiddenModeRequest, Task<Void, Never>)
         }
 
@@ -58,6 +74,7 @@ public final class AgentChannelServer: @unchecked Sendable {
     private let appVersion: String
     private let trialSeconds: @Sendable () -> Int
     private let refusal: @Sendable () -> String?
+    private let busy: @Sendable () -> String?
     private let limits: Limits
     private let handler: Handler
     private let abandoned: AbandonmentHandler?
@@ -74,13 +91,16 @@ public final class AgentChannelServer: @unchecked Sendable {
 
     /// `trialSeconds` gives the app's trial length, for `hello`; `refusal`, why the person
     /// doesn't allow hidden modes from the command line, or nil when they do, so `hello`
-    /// turns the command away before it changes anything, and a request is turned away too.
-    /// Both are called on the server's queue, so they must be safe to call from any thread.
+    /// turns the command away before it changes anything, and a request is turned away too;
+    /// `busy`, why the app can't ask right now for a reason of its own, such as its own
+    /// Keep/Revert question, or nil, for `hello` too. All three are called on the server's
+    /// queue, so they must be safe to call from any thread.
     public init(
         socket: URL,
         appVersion: String = ResoluteVersion.string,
         trialSeconds: @escaping @Sendable () -> Int = { AgentChannel.defaultTrialSeconds },
         refusal: @escaping @Sendable () -> String? = { nil },
+        busy: @escaping @Sendable () -> String? = { nil },
         limits: Limits = Limits(),
         handler: @escaping Handler,
         abandoned: AbandonmentHandler? = nil
@@ -89,6 +109,7 @@ public final class AgentChannelServer: @unchecked Sendable {
         self.appVersion = appVersion
         self.trialSeconds = trialSeconds
         self.refusal = refusal
+        self.busy = busy
         self.limits = limits
         self.handler = handler
         self.abandoned = abandoned
@@ -315,7 +336,7 @@ public final class AgentChannelServer: @unchecked Sendable {
     private func process(_ id: Int, isOpen: Bool) {
         guard let connection = connections[id] else { return }
         switch connection.state {
-        case .awaitingRequest:
+        case .awaitingRequest, .greeted:
             switch connection.buffer.next() {
             case .line(let line):
                 handle(line, on: id)
@@ -377,9 +398,22 @@ public final class AgentChannelServer: @unchecked Sendable {
                 refuse(id, AgentChannel.Problem(.refused, reason))
                 return
             }
+            // `ready` lets the command switch, so it must not hear it while another question
+            // is up or coming: nothing has changed yet, and now nothing will.
+            if let reason = whyBusy(besides: id) {
+                refuse(id, AgentChannel.Problem(.busy, reason))
+                return
+            }
             let seconds = min(max(trialSeconds(), AgentChannel.trialSecondsRange.lowerBound), AgentChannel.trialSecondsRange.upperBound)
             reply(.ready(AgentChannel.Ready(appVersion: appVersion, trialSeconds: seconds)), to: connection.descriptor)
-            finish(id)
+            // The connection stays: while the command holds it, nobody else hears `ready`. A
+            // command that only wanted to know closes it, which `process` takes up.
+            connection.state = .greeted
+            connection.timer?.cancel()
+            connection.timer = schedule(after: limits.askWindow) { [weak self] in
+                guard case .greeted? = self?.connections[id]?.state else { return }
+                self?.finish(id)
+            }
         case .dismiss:
             finish(id)
         case .confirmHiddenMode(let request):
@@ -410,6 +444,22 @@ public final class AgentChannelServer: @unchecked Sendable {
             }
             connection.state = .answering(request, task)
         }
+    }
+
+    /// Why the command on connection `id` may not start a trial now, or nil when it may.
+    private func whyBusy(besides id: Int) -> String? {
+        var isAnswering = false
+        var isAboutToAsk = false
+        for (other, connection) in connections where other != id {
+            switch connection.state {
+            case .answering: isAnswering = true
+            case .greeted: isAboutToAsk = true
+            case .awaitingRequest: break
+            }
+        }
+        if isAnswering { return AgentChannel.Busy.asking }
+        if isAboutToAsk { return AgentChannel.Busy.aboutToAsk }
+        return busy()
     }
 
     private func deliver(_ response: ConfirmHiddenModeResponse, on id: Int) {

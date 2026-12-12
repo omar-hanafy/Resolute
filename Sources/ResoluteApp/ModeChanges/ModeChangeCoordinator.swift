@@ -49,13 +49,19 @@ final class ModeChangeCoordinator {
     /// Switches under way. During one the Keep/Revert countdown may be up, and an alert
     /// over it would hold up its revert until closed, so no other alert may open: screen
     /// changes are taken up once the switch is over.
-    private var switchesUnderWay = 0
+    private var switchesUnderWay = 0 {
+        didSet { onSwitchingChanged() }
+    }
     @ObservationIgnored private var hasMissedChanges = false
     /// Displays whose refused revert is due another try.
     @ObservationIgnored private var retrying: Set<CGDirectDisplayID> = []
     /// Work that waits for the switch under way (`afterSwitch(_:)`), oldest first.
     @ObservationIgnored private var waitingForSwitch: [@MainActor () -> Void] = []
     @ObservationIgnored private var isTakingUpWorkSoon = false
+    /// Told at once whenever a switch starts or ends. A switch holds the main thread until
+    /// its countdown is up, so what `resolute` hears when it says hello meanwhile can't wait
+    /// for an observer's next turn.
+    @ObservationIgnored var onSwitchingChanged: @MainActor () -> Void = {}
     /// Told whenever a revert that waited for its display stops waiting, however it ended, so
     /// History can say how that trial ended.
     @ObservationIgnored var onWaitEnded: @MainActor (ModeSwitcher.PendingRestore, WaitEnding) -> Void = { _, _ in }
