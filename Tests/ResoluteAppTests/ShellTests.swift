@@ -561,6 +561,29 @@ struct PanelFixtureView: View {
         ])
     }
 
+    /// A display that is away, whose override file names none, is called in the Go menu what
+    /// its page and the sidebar call it: the name History recorded.
+    @Test func namesADisplayThatIsAwayInTheGoMenuAsItsPageDoes() {
+        let key = OverrideKey(vendorID: 0x1E6D, productID: 0x5B11)
+        let away = AppModel.OverrideTarget(key: key, name: AppModel.fallbackName(for: key), hasOverride: true)
+        let mode = HistoryEntry.ModeRecord(
+            modeID: 1, width: 2560, height: 1440, pixelWidth: 5120, pixelHeight: 2880, refreshRate: 60, ioFlags: DisplayMode.Flag.native
+        )
+        let visit = HistoryEntry(
+            date: Date().addingTimeInterval(-3600), source: .panel,
+            change: .mode(HistoryEntry.ModeChange(
+                display: HistoryEntry.DisplayRecord(id: 9, name: "LG UltraFine 5K", vendorID: key.vendorID, productID: key.productID),
+                from: nil, to: mode
+            )),
+            outcome: .applied
+        )
+        let go = NSMenu(title: "Go")
+        MainMenu.fillGoMenu(go, displays: [], notConnected: [away], history: [visit], handler: nil)
+        #expect(go.items.first?.title == "LG UltraFine 5K")
+        MainMenu.fillGoMenu(go, displays: [], notConnected: [away], handler: nil)
+        #expect(go.items.first?.title == "Display 1e6d:5b11")
+    }
+
     @Test func fillsTheGoMenuWhenItOpens() {
         let handler = MainMenuHandler(model: model)
         let menu = MainMenu.make(handler: handler)
