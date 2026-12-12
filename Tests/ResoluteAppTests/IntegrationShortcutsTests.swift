@@ -388,8 +388,12 @@ import Testing
         let earlier = IntentHost.appModel
         defer { IntentHost.appModel = earlier }
         IntentHost.appModel = nil
-        await #expect(throws: ShortcutError.notReady) {
+        // Not `#expect(throws:)`: Swift 6.0 can't pass its closure from the main actor.
+        do {
             _ = try await IntentHost.readyModel(waitingUpTo: .milliseconds(10))
+            Issue.record("An intent was answered before the app had made its model")
+        } catch {
+            #expect(error as? ShortcutError == .notReady)
         }
         let model = model
         Task { @MainActor in IntentHost.appModel = model }

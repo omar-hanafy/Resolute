@@ -113,12 +113,16 @@ final class FakeTrialScreen {
     @Test func countsDownFromWhenTheRequestArrived() async throws {
         let requests = screen.requests(clock: clock)
         let request = request
-        let arrived = ContinuousClock.now - .seconds(3)
+        let started = ContinuousClock.now
+        let arrived = started - .seconds(3)
         let answer = Task { await requests.answer(request, arrived: arrived) }
         let dialog = try await screen.dialog()
-        // Five seconds left, less however long the test took to get here.
+        // Five seconds left, less however long the test took to get here, which on a busy
+        // runner can be seconds.
+        let took = started.duration(to: .now).components
+        let seconds = Double(took.seconds) + Double(took.attoseconds) / 1e18
         #expect(dialog.remaining <= 5)
-        #expect(dialog.remaining > 3)
+        #expect(dialog.remaining >= 5 - seconds - 0.001)
         #expect(dialog.total == 8)
         dialog.revert()
         _ = await answer.value
@@ -357,7 +361,8 @@ final class FakeTrialScreen {
         try service.apply(modeID: hidden.modeID, to: dell.id, scope: .session)
         model.refresh()
         AgentRequests.restorePreviousMode(of: request, in: model)
-        #expect(service.changes.last == FakeDisplayService.Change(displayID: dell.id, modeID: try #require(dell.currentModeID), scope: .session))
+        let previous = try #require(dell.currentModeID)
+        #expect(service.changes.last == FakeDisplayService.Change(displayID: dell.id, modeID: previous, scope: .session))
         let entry = try #require(model.historyEntries.first)
         #expect(entry.source == .agent(name: "Claude Code", app: "Terminal"))
         #expect(entry.outcome == .reverted(.unspecified))

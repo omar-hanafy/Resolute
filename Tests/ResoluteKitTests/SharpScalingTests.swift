@@ -325,8 +325,10 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         #expect(Set(record.partners) == Set(partners))
         #expect(record.switchTo == SharpSize(width: 2560, height: 1440))
         #expect(record.original.source == .installed)
-        #expect(record.original.backupDigest == SharpScalingRecord.digest(try original.propertyListData()))
-        #expect(record.original.fingerprint == (try SharpScalingRecord.fingerprint(of: original)))
+        let digest = SharpScalingRecord.digest(try original.propertyListData())
+        let fingerprint = try SharpScalingRecord.fingerprint(of: original)
+        #expect(record.original.backupDigest == digest)
+        #expect(record.original.fingerprint == fingerprint)
     }
 
     @Test func leavesSizesAndOneTimesEntriesTheFileHadAsItsOwn() throws {
