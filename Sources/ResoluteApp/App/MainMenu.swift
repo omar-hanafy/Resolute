@@ -115,6 +115,18 @@ enum MainMenu {
         menu.addItem(goItem("History", .history, handler))
     }
 
+    /// The item of `menu`, or of a menu under it, whose key equivalent is `shortcut`: what a
+    /// shortcut that works from anywhere would take the keys from. A hidden item counts only
+    /// when its key equivalent still works.
+    static func item(using shortcut: KeyShortcut, in menu: NSMenu) -> NSMenuItem? {
+        for item in menu.items {
+            if let submenu = item.submenu, let found = self.item(using: shortcut, in: submenu) { return found }
+            guard !item.isHidden || item.allowsKeyEquivalentWhenHidden else { continue }
+            if KeyShortcut(keyEquivalentOf: item) == shortcut { return item }
+        }
+        return nil
+    }
+
     private static func goItem(_ title: String, _ route: AppRoute, _ handler: MainMenuHandler?, key: String = "") -> NSMenuItem {
         let item = item(title, #selector(MainMenuHandler.go(_:)), handler, key: key)
         item.representedObject = RouteBox(route)

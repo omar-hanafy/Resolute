@@ -7,18 +7,22 @@ import SwiftUI
 /// Presets page. Nil means no shortcut.
 ///
 /// At rest it shows the shortcut as Figma writes it (Settings › General draws "⌃⌥R" as a
-/// form row's value). Clicking it records: the next key pressed with Control, Option or
-/// Command becomes the shortcut, Esc cancels and Delete clears. A shortcut the panel or
-/// another preset has is refused with a line that says which. While it records, the
-/// shortcuts that work from anywhere are paused, so pressing one records it instead of
-/// running it. Recording also ends, without a new shortcut, when its window closes or
-/// another window or app takes the keyboard, so the shortcuts are never left paused.
+/// form row's value). Clicking it records: the next key pressed with Control or Option
+/// becomes the shortcut, Esc cancels and Delete clears. A shortcut that something already
+/// has is refused with a line that says what: the panel or another preset, a command in
+/// Resolute's menus, a shortcut of macOS, or, for Command alone, the app in front. While it
+/// records, the shortcuts that work from anywhere are paused, so pressing one records it
+/// instead of running it. Recording also ends, without a new shortcut, when its window
+/// closes or another window or app takes the keyboard, so the shortcuts are never left
+/// paused.
 struct ShortcutRecorder: View {
     @Binding var shortcut: KeyShortcut?
     /// How the shortcut is drawn at rest.
     var style: ShortcutLabel.Style
     /// What already uses a shortcut, said in a sentence; nil when it is free.
     var conflict: (KeyShortcut) -> String?
+    /// What Resolute's menus and macOS use; nil for the app's and this Mac's.
+    var reserved: ReservedShortcuts?
     /// Called when recording ends, with a new shortcut or without.
     var onFinish: (() -> Void)?
 
@@ -31,11 +35,12 @@ struct ShortcutRecorder: View {
         style: ShortcutLabel.Style = .formRow,
         startsRecording: Bool = false,
         conflict: @escaping (KeyShortcut) -> String? = { _ in nil },
+        reserved: ReservedShortcuts? = nil,
         onFinish: (() -> Void)? = nil
     ) {
         self.init(
             shortcut: shortcut, style: style, startsRecording: startsRecording, message: nil,
-            conflict: conflict, onFinish: onFinish
+            conflict: conflict, reserved: reserved, onFinish: onFinish
         )
     }
 
@@ -46,11 +51,13 @@ struct ShortcutRecorder: View {
         startsRecording: Bool,
         message: String?,
         conflict: @escaping (KeyShortcut) -> String? = { _ in nil },
+        reserved: ReservedShortcuts? = nil,
         onFinish: (() -> Void)? = nil
     ) {
         _shortcut = shortcut
         self.style = style
         self.conflict = conflict
+        self.reserved = reserved
         self.onFinish = onFinish
         _isRecording = State(initialValue: startsRecording)
         _message = State(initialValue: message)
@@ -129,7 +136,10 @@ struct ShortcutRecorder: View {
     }
 
     private func handle(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) {
-        switch ShortcutCapture.handle(keyCode: keyCode, modifierFlags: modifierFlags, conflict: conflict) {
+        let reserved = reserved ?? .live
+        // Resolute's own shortcuts first: theirs is the sentence that says where to change one.
+        let taken: (KeyShortcut) -> String? = { conflict($0) ?? reserved.use(of: $0) }
+        switch ShortcutCapture.handle(keyCode: keyCode, modifierFlags: modifierFlags, conflict: taken) {
         case .record(let recorded):
             shortcut = recorded
             finish()
@@ -154,7 +164,7 @@ struct ShortcutRecorder: View {
     static let prompt = "Type Shortcut"
     static let none = "None"
     static let restingHelp = "Click to record a new shortcut."
-    static let recordingHelp = "Press keys with Control, Option or Command. Esc cancels; Delete removes the shortcut."
+    static let recordingHelp = "Press keys with Control or Option. Esc cancels; Delete removes the shortcut."
 }
 
 /// Tells the shortcuts that work from anywhere to pause while a recorder records, so a key

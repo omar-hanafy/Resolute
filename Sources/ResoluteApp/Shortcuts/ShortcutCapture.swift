@@ -2,8 +2,9 @@ import AppKit
 import ResoluteKit
 
 /// What a key pressed while the shortcut recorder records does. Esc alone cancels and
-/// Delete alone clears; a key with Control, Option or Command becomes the shortcut unless
-/// something else has it already.
+/// Delete alone clears; a key with Control or Option becomes the shortcut unless something
+/// else has it already. Command can join them, but alone it makes an app's command (⌘W,
+/// ⌘C), which a shortcut that works from anywhere must not take.
 enum ShortcutCapture: Equatable {
     /// The new shortcut.
     case record(KeyShortcut)
@@ -31,12 +32,20 @@ enum ShortcutCapture: Equatable {
         guard let shortcut = KeyShortcut(keyCode: keyCode, modifierFlags: modifiers) else {
             return KeyShortcut.keyCodes.values.contains(keyCode) ? .refuse(needsModifier) : .refuse(unsupportedKey)
         }
+        if shortcut.isAppCommand { return .refuse(appCommand(shortcut)) }
         if let conflict = conflict(shortcut) { return .refuse(conflict) }
         return .record(shortcut)
     }
 
-    /// A key without Control, Option or Command would take the key away from typing.
-    static let needsModifier = "Use Control, Option or Command with the key."
+    /// A key without Control or Option would take the key away from typing.
+    static let needsModifier = "Use Control or Option with the key."
+
+    /// ⌘W, ⌘C, ⇧⌘Z: recorded, it would open the panel or apply a preset in every app instead
+    /// of what the app does with it.
+    static func appCommand(_ shortcut: KeyShortcut) -> String {
+        "Apps use \(shortcut.displayText) themselves. Add Control or Option."
+    }
+
     /// Keys such as Fn, the media keys and keypad keys.
     static let unsupportedKey = "That key can’t be part of a shortcut."
 }

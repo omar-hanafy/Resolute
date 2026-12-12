@@ -186,10 +186,15 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
   nothing and say why, and quitting is refused.
 - **All Modes and the keyboard.** Choosing a row switches the display, so ↑ and ↓ only
   highlight a row and Return or Space chooses it (`DataTable(choosesWithReturn:)`).
-- **Shortcuts that work from anywhere.** While a recorder records, the other shortcuts are
-  paused, so pressing one records it. Recording ends when the recorder's window closes or
-  loses the keyboard, and the view that takes the keys holds the pause, so the shortcuts
-  can't stay paused.
+- **Shortcuts that work from anywhere.** The recorder takes every key while it records, ⌘W
+  and ⌘Q included, and a recorded shortcut is taken before the app in front sees its keys. So
+  a key is recorded only with Control or Option: Command alone, or with Shift, is an app's
+  command (function keys excepted). A key equivalent of Resolute's own menus is refused too,
+  read from the menu as it is built, and so is a shortcut macOS has turned on
+  (`CopySymbolicHotKeys`); each refusal says what has the keys. Menu key equivalents are
+  compared by a key's place on a US keyboard, as shortcuts name their keys. Recording ends
+  when the recorder's window closes or loses the keyboard, and the view that takes the keys
+  holds the pause of the other shortcuts, so they can't stay paused.
 - **What Settings can't promise.** The JSON row says most commands take `--json` (`mirror`
   and the commands that write overrides or Sharp Scaling don't), and the agent instructions
   say every command they list but `mirror` does. Show Resolute in the menu bar doesn't say
