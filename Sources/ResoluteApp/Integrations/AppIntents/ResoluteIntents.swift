@@ -93,7 +93,9 @@ struct MirrorDisplaysIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
         let isOn = try await ShortcutActions.current().mirror(change)
-        return .result(value: isOn, dialog: isOn ? "Mirroring is on." : "Mirroring is off.")
+        // Typed here: passed straight in, Swift 6.0 reads the two literals as String.
+        let dialog: IntentDialog = isOn ? "Mirroring is on." : "Mirroring is off."
+        return .result(value: isOn, dialog: dialog)
     }
 }
 
