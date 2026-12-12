@@ -96,6 +96,61 @@ import Testing
         #expect(missing.isEmpty, "Missing SF Symbols: \(missing.map(\.name))")
     }
 
+    /// Where macOS keeps the release each SF Symbol came with.
+    nonisolated static let symbolAvailability = URL(
+        filePath: "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources/name_availability.plist"
+    )
+
+    /// The macOS a symbol came with, as the table gives it: "symbols" maps a name to a year
+    /// ("2024"), and "year_to_release" maps the year to each system's version ("15.0").
+    nonisolated static func macOSRelease(of symbol: String, in table: [String: Any]) -> String? {
+        guard let year = (table["symbols"] as? [String: String])?[symbol],
+              let releases = (table["year_to_release"] as? [String: [String: String]])?[year]
+        else { return nil }
+        return releases["macOS"]
+    }
+
+    /// The oldest macOS the package builds for, from Package.swift's `.macOS(.v14)`.
+    nonisolated static func deploymentTarget() throws -> Int {
+        let manifest = PicturesTests.root.appending(path: "Package.swift")
+        let text = try String(contentsOf: manifest, encoding: .utf8)
+        let marker = try #require(text.range(of: ".macOS(.v"))
+        return try #require(Int(text[marker.upperBound...].prefix { $0.isNumber }))
+    }
+
+    /// `everySymbolExists` asks the Mac the tests run on, which is newer than the oldest
+    /// macOS Resolute supports, so a symbol from a later release passed there and would have
+    /// drawn nothing on the oldest one. The system's own table says when each symbol came.
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: TokensTests.symbolAvailability.path(percentEncoded: false))))
+    func everySymbolExistsOnTheOldestMacOSResoluteSupports() throws {
+        let data = try Data(contentsOf: Self.symbolAvailability)
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        let table = try #require(plist as? [String: Any])
+        let target = try Self.deploymentTarget()
+        var tooNew: [String] = []
+        for symbol in Symbol.allCases {
+            let release = try #require(Self.macOSRelease(of: symbol.rawValue, in: table), "\(symbol.rawValue) is not in the table")
+            let major = try #require(Int(release.prefix { $0 != "." }), "\(symbol.rawValue): \(release)")
+            // "14.6" is newer than a target of 14, which means 14.0.
+            let minor = Int(release.drop { $0 != "." }.dropFirst().prefix { $0 != "." }) ?? 0
+            if major > target || (major == target && minor > 0) {
+                tooNew.append("\(symbol.rawValue) (macOS \(release))")
+            }
+        }
+        #expect(tooNew.isEmpty, "Newer than macOS \(target): \(tooNew)")
+    }
+
+    /// The table read as the check reads it: a symbol macOS 15 added is too new for 14.
+    @Test func readsTheReleaseASymbolCameWith() {
+        let table: [String: Any] = [
+            "symbols": ["display": "2019", "rectangle.expand.diagonal": "2024"],
+            "year_to_release": ["2019": ["macOS": "10.15", "iOS": "13.0"], "2024": ["macOS": "15.0", "iOS": "18.0"]],
+        ]
+        #expect(Self.macOSRelease(of: "display", in: table) == "10.15")
+        #expect(Self.macOSRelease(of: "rectangle.expand.diagonal", in: table) == "15.0")
+        #expect(Self.macOSRelease(of: "no.such.symbol", in: table) == nil)
+    }
+
     @Test func symbolsAreSizedLikeFigmasIcons() {
         #expect(Symbol.pointSize(inFrame: 18) == 13)
         #expect(abs(Symbol.pointSize(inFrame: 16) - 11.56) < 0.01)
