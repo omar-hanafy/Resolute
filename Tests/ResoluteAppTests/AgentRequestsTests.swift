@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import Testing
 @testable import ResoluteApp
 @testable import ResoluteKit
@@ -208,6 +209,61 @@ final class FakeTrialScreen {
         #expect(dialog.answer == .dismissed)
         #expect(screen.closed == 1)
         #expect(screen.outcomes.isEmpty)
+        #expect(!requests.isAsking)
+    }
+
+    /// A person keeps while an alert is up that main-actor work opened: a run loop inside
+    /// that work, during which nothing queued on the main actor runs. The command hears the
+    /// Keep before that work returns, not after its own wait ran out.
+    @Test func aKeepReachesTheCommandWhileAnAlertIsUp() async throws {
+        let requests = screen.requests(clock: clock)
+        let request = request
+        let heard = OSAllocatedUnfairLock<ConfirmHiddenModeResponse?>(initialState: nil)
+        Task.detached {
+            let response = await requests.answer(request)
+            heard.withLock { $0 = response }
+        }
+        let dialog = try await screen.dialog()
+        dialog.keep()
+        // Nothing is awaited from the click to the check, so the main actor stays held.
+        holdTheMainActor { heard.withLock { $0 } != nil }
+        #expect(heard.withLock { $0 } == .keptByPerson)
+        #expect(screen.outcomes.count == 1)
+        #expect(screen.closed == 1)
+        #expect(!requests.isAsking)
+    }
+
+    /// A request that arrives while such an alert is up gets its dialog, and its answer,
+    /// without waiting for the alert: its hidden mode is on screen already.
+    @Test func asksAndAnswersWhileAnAlertIsUp() async throws {
+        let requests = screen.requests(clock: clock)
+        let request = request
+        let screen = screen
+        let heard = OSAllocatedUnfairLock<ConfirmHiddenModeResponse?>(initialState: nil)
+        Task.detached {
+            let response = await requests.answer(request)
+            heard.withLock { $0 = response }
+        }
+        holdTheMainActor { !screen.shown.isEmpty }
+        let dialog = try #require(screen.shown.first)
+        #expect(requests.isAsking)
+        dialog.revert()
+        holdTheMainActor { heard.withLock { $0 } != nil }
+        #expect(heard.withLock { $0 } == .revertedByPerson)
+        #expect(!requests.isAsking)
+    }
+
+    /// A command that went away before its dialog could go up gets none.
+    @Test func showsNoDialogForARequestWithdrawnBeforeItCameUp() async {
+        let requests = screen.requests(clock: clock)
+        let request = request
+        let response = await Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await requests.answer(request)
+        }.value
+        #expect(response.answer == .revert)
+        #expect(response.reason == AgentRequests.Refusal.withdrawn)
+        #expect(screen.shown.isEmpty)
         #expect(!requests.isAsking)
     }
 
@@ -674,6 +730,20 @@ final class IgnoringDisplays: DisplayControlling, @unchecked Sendable {
     func apply(modeID: Int32, to displayID: CGDirectDisplayID, scope: ConfigurationScope) throws {
         guard !ignored.contains(modeID) else { return }
         try base.apply(modeID: modeID, to: displayID, scope: scope)
+    }
+}
+
+/// Runs the main run loop inside the caller's main-actor work until `done`, as
+/// `NSAlert.runModal()` does for an alert a task opened: the run loop's own blocks and timers
+/// run, work queued on the main actor does not. Gives up after 30 seconds.
+@MainActor
+private func holdTheMainActor(until done: () -> Bool) {
+    let keepAlive = Timer(timeInterval: 0.005, repeats: true) { _ in }
+    RunLoop.main.add(keepAlive, forMode: .common)
+    defer { keepAlive.invalidate() }
+    let deadline = Date(timeIntervalSinceNow: 30)
+    while !done(), Date() < deadline {
+        _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
     }
 }
 

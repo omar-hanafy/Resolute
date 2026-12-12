@@ -56,6 +56,8 @@ final class AgentRequests {
     /// on the main thread, at once when a switch starts or ends (`appSwitchingChanged()`).
     @ObservationIgnored private let advertisedBusy = OSAllocatedUnfairLock<String?>(initialState: nil)
     @ObservationIgnored private var trialLengthObservation: ObservationLoop?
+    /// What closes the dialog that is up for `current`.
+    @ObservationIgnored private var closeDialog: (@MainActor () -> Void)?
     /// The last request a person kept, so a command that vanishes right after is not undone;
     /// nil again once the same request comes again.
     @ObservationIgnored private var lastKept: ConfirmHiddenModeRequest?
@@ -136,6 +138,7 @@ final class AgentRequests {
             handler: { [weak self] request in
                 let arrived = ContinuousClock.now
                 guard let self else { return .reverted(because: Refusal.quitting) }
+                // Not a hop to the main actor: see `answer`.
                 return await self.answer(request, arrived: arrived)
             },
             abandoned: { [weak self] request, why in
@@ -183,51 +186,94 @@ final class AgentRequests {
     ///
     /// The countdown starts when the request `arrived`: the main thread may have been busy,
     /// in the app's own trial for one, and the command's wait started then.
-    func answer(_ request: ConfirmHiddenModeRequest, arrived: ContinuousClock.Instant? = nil) async -> ConfirmHiddenModeResponse {
+    ///
+    /// Nothing here waits for the main actor's turn. The dialog goes up, and its answer comes
+    /// back, in the main run loop's own blocks, which also run while an alert is up; work
+    /// queued on the main actor waits for an alert that main-actor work opened, and a Keep
+    /// clicked meanwhile would reach its command only after the command gave up and put the
+    /// previous mode back.
+    nonisolated func answer(_ request: ConfirmHiddenModeRequest, arrived: ContinuousClock.Instant? = nil) async -> ConfirmHiddenModeResponse {
+        let withdrawal = Withdrawal()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<ConfirmHiddenModeResponse, Never>) in
+                MainRunLoop.perform {
+                    self.ask(request, arrived: arrived, withdrawal: withdrawal) { continuation.resume(returning: $0) }
+                }
+            }
+        } onCancel: {
+            MainRunLoop.perform { withdrawal.withdraw() }
+        }
+    }
+
+    /// Whether a request was withdrawn, and what closes its dialog once that is up. Only the
+    /// main run loop's blocks touch it, in the order they were queued, but a task cancelled
+    /// before it started queues its withdrawal first.
+    @MainActor
+    private final class Withdrawal {
+        private(set) var isWithdrawn: Bool
+        var dismiss: (@MainActor () -> Void)?
+
+        nonisolated init() {
+            isWithdrawn = false
+            dismiss = nil
+        }
+
+        func withdraw() {
+            isWithdrawn = true
+            dismiss?()
+            dismiss = nil
+        }
+    }
+
+    /// Asks about `request` and tells `reply` how it ended, once: at once when the request is
+    /// turned down, else from the dialog as the person answers or the countdown ends.
+    private func ask(
+        _ request: ConfirmHiddenModeRequest, arrived: ContinuousClock.Instant?, withdrawal: Withdrawal,
+        reply: @escaping @MainActor @Sendable (ConfirmHiddenModeResponse) -> Void
+    ) {
         // The same request again means the display was put back since: that Keep is over,
         // also when this one is turned away and its command is killed before it hears so.
         // Another request leaves it, since the Keep may still be on its way to its command.
         if lastKept == request { lastKept = nil }
-        guard allowsHiddenModes() else { return .reverted(because: Refusal.notAllowed) }
-        guard current == nil else { return .reverted(because: Refusal.busy) }
-        guard !isAppTrialUp() else { return .reverted(because: Refusal.appTrial) }
-        guard !Task.isCancelled else { return .reverted(because: Refusal.withdrawn) }
+        guard allowsHiddenModes() else { return reply(.reverted(because: Refusal.notAllowed)) }
+        guard current == nil else { return reply(.reverted(because: Refusal.busy)) }
+        guard !isAppTrialUp() else { return reply(.reverted(because: Refusal.appTrial)) }
+        guard !withdrawal.isWithdrawn else { return reply(.reverted(because: Refusal.withdrawn)) }
         current = request
-        defer { current = nil }
         let clock = clock()
         let waited = arrived.map { $0.duration(to: .now).components } ?? (seconds: 0, attoseconds: 0)
         let start = clock().addingTimeInterval(-(Double(waited.seconds) + Double(waited.attoseconds) / 1e18))
         let question = Self.question(for: request, at: start)
         let model = TrialDialogModel(question: question, total: TimeInterval(request.trialSeconds), clock: clock)
-        var close: (@MainActor () -> Void)?
-        let answer = await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<TrialDialogModel.Answer, Never>) in
-                model.onAnswer = { [weak self] answer in
-                    // Noted as the person clicks, before this resumes: a command killed
-                    // meanwhile must not have the mode put back.
-                    if answer == .kept { self?.lastKept = request }
-                    continuation.resume(returning: answer)
-                }
-                close = present(model)
+        model.onAnswer = { [weak self] answer in
+            withdrawal.dismiss = nil
+            guard let self else { return reply(.reverted(because: Refusal.quitting)) }
+            // Noted as the person clicks, before the command hears: one killed meanwhile
+            // must not have the mode put back.
+            if answer == .kept { lastKept = request }
+            closeDialog?()
+            closeDialog = nil
+            current = nil
+            switch answer {
+            case .kept:
+                showOutcome(.kept, question)
+                reply(.keptByPerson)
+            case .reverted:
+                showOutcome(.switchedBack, question)
+                reply(.revertedByPerson)
+            case .noAnswer:
+                reply(.noAnswer(after: request.trialSeconds))
+            case .dismissed:
+                reply(.reverted(because: Refusal.withdrawn))
             }
-        } onCancel: {
-            // The run loop's way also works inside a modal session, where work queued on
-            // the main actor waits; whichever comes first dismisses.
-            MainRunLoop.perform { model.dismiss() }
-            Task { @MainActor in model.dismiss() }
         }
-        close?()
-        switch answer {
-        case .kept:
-            showOutcome(.kept, question)
-            return .keptByPerson
-        case .reverted:
-            showOutcome(.switchedBack, question)
-            return .revertedByPerson
-        case .noAnswer:
-            return .noAnswer(after: request.trialSeconds)
-        case .dismissed:
-            return .reverted(because: Refusal.withdrawn)
+        let close = present(model)
+        // An answer given while the dialog went up had nothing to close yet.
+        if model.answer == nil {
+            closeDialog = close
+            withdrawal.dismiss = { model.dismiss() }
+        } else {
+            close()
         }
     }
 
