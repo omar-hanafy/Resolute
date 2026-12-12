@@ -468,7 +468,10 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         partners: [.standard(width: 3840, height: 2160)],
         offered: [SharpSize(width: 1600, height: 900)],
         switchTo: SharpSize(width: 2560, height: 1440),
-        switchFrom: .init(size: SharpSize(width: 2560, height: 1440), pixels: SharpSize(width: 2560, height: 1440), serialNumber: 4_100_200_300),
+        switchFrom: .init(
+            size: SharpSize(width: 2560, height: 1440), pixels: SharpSize(width: 2560, height: 1440), serialNumber: 4_100_200_300,
+            user: 501
+        ),
         original: .init(source: .installed, backupDigest: "ab12", fingerprint: "cd34")
     )
 
@@ -494,13 +497,16 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         }
     }
 
-    /// What a switch was asked for is the display's mode then, at any refresh rate, and its
-    /// serial number; a display whose mode macOS doesn't name has none to record.
+    /// What a switch was asked for is the display's mode then, at any refresh rate, its
+    /// serial number, and the user who asked; a display whose mode macOS doesn't name has
+    /// none to record.
     @Test func recordsTheDisplayAndModeASwitchWasAskedFor() throws {
         var display = SharpFixture.monitor(current: 4, sharp: SharpFixture.designSizes)
         display.serialNumber = 77
-        let origin = try #require(SharpScalingRecord.SwitchOrigin(display))
-        #expect(origin == .init(size: SharpSize(width: 1920, height: 1080), pixels: SharpSize(width: 1920, height: 1080), serialNumber: 77))
+        let origin = try #require(SharpScalingRecord.SwitchOrigin(display, user: 502))
+        let size = SharpSize(width: 1920, height: 1080)
+        #expect(origin == .init(size: size, pixels: size, serialNumber: 77, user: 502))
+        #expect(SharpScalingRecord.SwitchOrigin(display)?.user == SharpScalingRecord.SwitchOrigin.currentUser())
         #expect(origin.names(display))
         var twin = display
         twin.serialNumber = 78
@@ -511,6 +517,17 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         #expect(!origin.isShown(by: TestData.mode(42, 2560, 1440, hz: 60)))
         display.currentModeID = 999
         #expect(SharpScalingRecord.SwitchOrigin(display) == nil)
+    }
+
+    /// The user who asks is the one at the Mac: under `sudo`, the one who ran it.
+    @Test func namesTheUserWhoRanSudoAsTheOneWhoAsked() {
+        typealias Origin = SharpScalingRecord.SwitchOrigin
+        #expect(Origin.currentUser(environment: [:], effective: 501) == 501)
+        #expect(Origin.currentUser(environment: ["SUDO_UID": "502"], effective: 501) == 501)
+        #expect(Origin.currentUser(environment: ["SUDO_UID": "502"], effective: 0) == 502)
+        // A root shell with no one behind it, or a value that is no user ID.
+        #expect(Origin.currentUser(environment: [:], effective: 0) == 0)
+        #expect(Origin.currentUser(environment: ["SUDO_UID": "omar"], effective: 0) == 0)
     }
 
     /// A record that names a switch but not what it was asked for reads as it is; one whose
@@ -524,8 +541,10 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         #expect(read.switchTo == SharpSize(width: 2560, height: 1440))
         #expect(read.switchFrom == nil)
         let damagedOrigins: [Any] = [
-            "2560x1440", ["size": "2560x1440"], ["size": "2560x1440", "pixels": "wide", "serial": 1],
-            ["size": "2560x1440", "pixels": "2560x1440", "serial": -1],
+            "2560x1440", ["size": "2560x1440"], ["size": "2560x1440", "pixels": "wide", "serial": 1, "user": 501],
+            ["size": "2560x1440", "pixels": "2560x1440", "serial": -1, "user": 501],
+            ["size": "2560x1440", "pixels": "2560x1440", "serial": 1],
+            ["size": "2560x1440", "pixels": "2560x1440", "serial": 1, "user": "omar"],
         ]
         for damaged in damagedOrigins {
             list["switchFrom"] = damaged
@@ -602,7 +621,8 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         asked.serialNumber = 31
         let setup = try await writer.turnOn(for: asked, sizes: SharpFixture.designSizes, switchTo: native)
         #expect(setup.record.switchTo == native)
-        #expect(setup.record.switchFrom == .init(size: native, pixels: native, serialNumber: 31))
+        let asker = SharpScalingRecord.SwitchOrigin.currentUser()
+        #expect(setup.record.switchFrom == .init(size: native, pixels: native, serialNumber: 31, user: asker))
         #expect(try writer.setup(for: asked, sizes: SharpFixture.designSizes, switchTo: native).record.switchFrom == setup.record.switchFrom)
 
         var later = SharpFixture.monitor(current: 4, sharp: Array(SharpFixture.designSizes.prefix(4)))

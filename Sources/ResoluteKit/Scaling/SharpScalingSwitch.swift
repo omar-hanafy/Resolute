@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 
 /// What becomes of the switch a setup asked for ("Switch to the sharp 2560 × 1440 when it's
-/// ready") once displays offer its sizes. The switch is made once, on the display it was
-/// asked for, and never over a mode chosen since.
+/// ready") once displays offer its sizes. The switch is made once, for the user who asked, on
+/// the display it was asked for, and never over a mode chosen since.
 public enum SharpScalingSwitch: Hashable, Sendable {
     /// A connected display that shares the setup's override file, as identical displays do.
     public struct Candidate: Hashable, Sendable {
@@ -22,16 +22,20 @@ public enum SharpScalingSwitch: Hashable, Sendable {
     /// says nothing about the mode the display is meant to use.
     case wait
     /// Never: the display uses another mode by now, or was in a sharp size since, so the
-    /// person chose; or nothing tells which of several displays was meant; or the record
-    /// doesn't say what the switch was asked for.
+    /// person chose; or nothing tells which of several displays was meant; or another user
+    /// asked; or the record doesn't say what the switch was asked for.
     case leave
     /// Now, on this display.
     case make(on: CGDirectDisplayID)
 
     /// Decides for `record`'s switch among `displays`, the connected displays that share its
-    /// override file. `history` is History as it is now.
-    public static func decide(for record: SharpScalingRecord, among displays: [Candidate], history: [HistoryEntry] = []) -> SharpScalingSwitch {
-        guard record.switchTo != nil, let origin = record.switchFrom else { return .leave }
+    /// override file, for `user`, whose displays and History these are. `history` is History
+    /// as it is now.
+    public static func decide(
+        for record: SharpScalingRecord, among displays: [Candidate], history: [HistoryEntry] = [],
+        user: UInt32 = SharpScalingRecord.SwitchOrigin.currentUser()
+    ) -> SharpScalingSwitch {
+        guard record.switchTo != nil, let origin = record.switchFrom, origin.user == user else { return .leave }
         let named = displays.filter { origin.names($0.display) }
         guard !named.isEmpty else { return .wait }
         // `resolute scaling on --switch`, run again once the display is back, makes the switch

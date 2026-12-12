@@ -20,17 +20,22 @@ import Testing
         return display
     }
 
-    /// The record of a setup that asked `asked` to switch to the sharp 2560 × 1440.
-    func record(askedOf asked: Display?, switchTo: SharpSize? = native) -> SharpScalingRecord {
+    /// The user who asks in these tests, and the one whose Resolute decides.
+    static let user: UInt32 = 501
+
+    /// The record of a setup in which `user` asked `asked` to switch to the sharp 2560 × 1440.
+    func record(askedOf asked: Display?, switchTo: SharpSize? = native, by user: UInt32 = user) -> SharpScalingRecord {
         SharpScalingRecord(
             saved: SharpFixture.fixedDate, sizes: Self.sizes, added: Self.sizes, partners: [], offered: [],
-            switchTo: switchTo, switchFrom: asked.flatMap { SharpScalingRecord.SwitchOrigin($0) },
+            switchTo: switchTo, switchFrom: asked.flatMap { SharpScalingRecord.SwitchOrigin($0, user: user) },
             original: .init(source: .missing, backupDigest: nil, fingerprint: "")
         )
     }
 
-    func decide(_ record: SharpScalingRecord, _ displays: [Candidate], history: [HistoryEntry] = []) -> SharpScalingSwitch {
-        SharpScalingSwitch.decide(for: record, among: displays, history: history)
+    func decide(
+        _ record: SharpScalingRecord, _ displays: [Candidate], history: [HistoryEntry] = [], user: UInt32 = user
+    ) -> SharpScalingSwitch {
+        SharpScalingSwitch.decide(for: record, among: displays, history: history, user: user)
     }
 
     @Test func switchesTheDisplayOnceItOffersTheSizesInTheModeItWasAskedIn() {
@@ -40,6 +45,20 @@ import Testing
         #expect(decide(record, [Candidate(display: display, isReady: true)]) == .make(on: 7))
         // Another refresh rate is the same mode as far as the switch goes, which keeps the rate.
         #expect(decide(record, [Candidate(display: monitor(current: 2), isReady: true)]) == .make(on: 7))
+    }
+
+    /// The override file is there for every user of the Mac, each with display settings and
+    /// a Resolute of their own. Only the one who asked gets the switch.
+    @Test func leavesASwitchAnotherUserAskedFor() {
+        let display = monitor()
+        let ready = [Candidate(display: display, isReady: true)]
+        #expect(decide(record(askedOf: display, by: 502), ready) == .leave)
+        #expect(decide(record(askedOf: display, by: 502), ready, user: 502) == .make(on: 7))
+        // Left for good, also before the sizes are ready: it is not theirs to wait for.
+        #expect(decide(record(askedOf: display, by: 502), [Candidate(display: display, isReady: false)]) == .leave)
+        // By default the user is the one running this.
+        let mine = SharpScalingRecord.SwitchOrigin.currentUser()
+        #expect(SharpScalingSwitch.decide(for: record(askedOf: display, by: mine), among: ready) == .make(on: 7))
     }
 
     /// The person chose another mode since. Judged once the sizes are offered, since a

@@ -33,9 +33,11 @@ public struct SharpScalingRecord: Hashable, Sendable {
         }
     }
 
-    /// The display a switch was asked for, and the mode it used then. Identical displays share
-    /// one override file, and a display may be changed again before the sizes are ready, so
-    /// the switch goes only to this display, and only while it still uses this mode.
+    /// The display a switch was asked for, the mode it used then, and who asked. Identical
+    /// displays share one override file, a display may be changed again before the sizes are
+    /// ready, and the file is there for every user of the Mac, each with display settings of
+    /// their own. So the switch goes only to this display, only while it still uses this
+    /// mode, and only for this user.
     public struct SwitchOrigin: Hashable, Sendable {
         /// The mode's size in points.
         public var size: SharpSize
@@ -43,20 +45,32 @@ public struct SharpScalingRecord: Hashable, Sendable {
         public var pixels: SharpSize
         /// The display's serial number; 0 when it reports none, as identical displays may.
         public var serialNumber: UInt32
+        /// The user who asked, by ID.
+        public var user: UInt32
 
-        public init(size: SharpSize, pixels: SharpSize, serialNumber: UInt32) {
+        public init(size: SharpSize, pixels: SharpSize, serialNumber: UInt32, user: UInt32) {
             self.size = size
             self.pixels = pixels
             self.serialNumber = serialNumber
+            self.user = user
         }
 
-        /// `display` and the mode it uses now; nil when macOS doesn't say which mode that is.
-        public init?(_ display: Display) {
+        /// `display` and the mode it uses now, asked for by `user`; nil when macOS doesn't
+        /// say which mode that is.
+        public init?(_ display: Display, user: UInt32 = SwitchOrigin.currentUser()) {
             guard let mode = display.currentMode else { return nil }
             self.init(
                 size: SharpSize(mode), pixels: SharpSize(width: mode.pixelWidth, height: mode.pixelHeight),
-                serialNumber: display.serialNumber
+                serialNumber: display.serialNumber, user: user
             )
+        }
+
+        /// The user at this Mac now: the one who ran `sudo`, when this runs as root for them.
+        public static func currentUser(
+            environment: [String: String] = ProcessInfo.processInfo.environment, effective: UInt32 = geteuid()
+        ) -> UInt32 {
+            guard effective == 0, let asker = environment["SUDO_UID"].flatMap(UInt32.init) else { return effective }
+            return asker
         }
 
         /// Whether `display` can be the one the switch was asked for. Displays that report
@@ -86,9 +100,9 @@ public struct SharpScalingRecord: Hashable, Sendable {
     public var offered: [SharpSize]
     /// The size to switch to once macOS offers it, when that was asked for.
     public var switchTo: SharpSize?
-    /// The display that switch was asked for and the mode it used then. Nil with no switch,
-    /// and in a record that doesn't say: its switch is then left to the person, since
-    /// nothing tells which display it was for or whether that display was changed since.
+    /// The display that switch was asked for, the mode it used then, and who asked. Nil with
+    /// no switch, and in a record that doesn't say: its switch is then left to the person,
+    /// since nothing tells which display it was for or whether that display was changed since.
     public var switchFrom: SwitchOrigin?
     public var original: Original
 
@@ -147,9 +161,10 @@ public struct SharpScalingRecord: Hashable, Sendable {
             guard let origin = value as? [String: Any],
                   let size = (origin["size"] as? String).flatMap(SharpSize.init),
                   let pixels = (origin["pixels"] as? String).flatMap(SharpSize.init),
-                  let serialNumber = (origin["serial"] as? Int).flatMap(UInt32.init(exactly:))
+                  let serialNumber = (origin["serial"] as? Int).flatMap(UInt32.init(exactly:)),
+                  let user = (origin["user"] as? Int).flatMap(UInt32.init(exactly:))
             else { throw damaged }
-            switchFrom = SwitchOrigin(size: size, pixels: pixels, serialNumber: serialNumber)
+            switchFrom = SwitchOrigin(size: size, pixels: pixels, serialNumber: serialNumber, user: user)
         }
         self.init(
             saved: saved,
@@ -182,6 +197,7 @@ public struct SharpScalingRecord: Hashable, Sendable {
                 "size": switchFrom.size.description,
                 "pixels": switchFrom.pixels.description,
                 "serial": Int(switchFrom.serialNumber),
+                "user": Int(switchFrom.user),
             ] as [String: Any]
         }
         return list

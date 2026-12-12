@@ -554,6 +554,20 @@ struct FailingRunner: CommandRunning {
         withExtendedLifetime(requests) {}
     }
 
+    /// Another user of this Mac set Sharp Scaling up with the switch. The file is there for
+    /// everyone, but the switch is theirs: this user's display stays as it is, and the page
+    /// offers the sharp size.
+    @Test func leavesASwitchAnotherUserAskedFor() throws {
+        let other = SharpScalingRecord.SwitchOrigin.currentUser() &+ 1
+        try stageSetup(switchTo: Self.native, switchFrom: SharpScalingRecord.SwitchOrigin(Self.asus, user: other))
+        reconnect(offering: Self.sizes)
+        #expect(service.changes.isEmpty)
+        let display = try asus()
+        #expect(!sharp.isSharp(display))
+        #expect(sharp.banner(for: display)?.action == .useSharpVersion)
+        #expect(sharp.activity == nil)
+    }
+
     /// `resolute scaling on --switch`, run again after the reconnect while Resolute was not
     /// running, made the switch itself, and the person went back since. History, which the
     /// command shares with the app, says so, and the app doesn't switch again.
