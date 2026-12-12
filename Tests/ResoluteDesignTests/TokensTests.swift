@@ -54,7 +54,7 @@ import Testing
     }
 
     /// Orange text reads at 4.5:1 or more, in Light on the window and on the warning tint
-    /// over it, and in Dark on the window.
+    /// over it, and in Dark on the window. That holds on every macOS Resolute runs on.
     @Test func warningTextIsReadable() {
         func luminance(_ rgb: [Int]) -> Double {
             let linear = rgb.prefix(3).map { value -> Double in
@@ -76,6 +76,10 @@ import Testing
         #expect(contrast(lightText, on: lightWindow) >= 4.5)
         #expect(contrast(lightText, on: over(components(NSPalette.surfaceWarningTint, in: .aqua), lightWindow)) >= 4.5)
         #expect(contrast(components(NSPalette.warningText, in: .darkAqua), on: components(.windowBackgroundColor, in: .darkAqua)) >= 4.5)
+        // The window of macOS 14 and 15 is greyer than the one of the macOS this may run on.
+        let olderLightWindow = [0xEC, 0xEC, 0xEC, 0xFF]
+        #expect(contrast(lightText, on: olderLightWindow) >= 4.5)
+        #expect(contrast(lightText, on: over(components(NSPalette.surfaceWarningTint, in: .aqua), olderLightWindow)) >= 4.5)
     }
 
     @Test func accentTintFollowsTheAccentAtFigmasOpacity() {
