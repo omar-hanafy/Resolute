@@ -329,8 +329,8 @@ struct SetCommand: ParsableCommand, ContextCommand {
         let originalFlags = fcntl(input, F_GETFL)
         guard originalFlags >= 0, fcntl(input, F_SETFL, originalFlags | O_NONBLOCK) == 0 else { return .revert }
         defer { _ = fcntl(input, F_SETFL, originalFlags) }
-        let prompt = FileHandle(fileDescriptor: output, closeOnDealloc: false)
-        prompt.write(Data("Keep this display mode? Type y and press Return within \(seconds) seconds; anything else reverts: ".utf8))
+        // Nothing here may end the process: the mode on trial is undone only after this returns.
+        Output.write("Keep this display mode? Type y and press Return within \(seconds) seconds; anything else reverts: ", to: output)
         // Ctrl-C is "no": the trial must be undone, which ending the process would not do.
         let deadline = ContinuousClock.now + .seconds(seconds)
         var bytes: [UInt8] = []
@@ -350,7 +350,7 @@ struct SetCommand: ParsableCommand, ContextCommand {
             guard bytes.count < 128 else { break }
             bytes.append(byte)
         }
-        prompt.write(Data("\n".utf8))
+        Output.write("\n", to: output)
         return .revert
     }
 }

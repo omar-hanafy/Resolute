@@ -443,4 +443,101 @@ final class ReconnectingDisplays: DisplayControlling, @unchecked Sendable {
         }
         #expect(caught == .interrupted)
     }
+
+    /// A terminal that closed fails every write to it. The prompt still has to answer: the
+    /// mode on trial is undone only after it does.
+    @Test func aClosedTerminalAnswersThePromptWithRevert() throws {
+        let terminal = try Pseudoterminal()
+        defer { close(terminal.descriptor) }
+        close(terminal.window)
+        let start = ContinuousClock.now
+        let answer = SetCommand.askToKeep(
+            seconds: 5, input: terminal.descriptor, output: terminal.descriptor, isTerminal: true, interrupts: Interrupts()
+        )
+        #expect(answer == .revert)
+        #expect(ContinuousClock.now - start < .seconds(2))
+    }
+
+    /// Closing the terminal window during the prompt closes the terminal and sends SIGHUP.
+    /// The command has to live long enough to put the previous mode back.
+    @Test func closingTheTerminalDuringThePromptUndoesTheTrial() async throws {
+        let terminal = try Pseudoterminal()
+        defer { close(terminal.descriptor) }
+        let service = FakeDisplays([Sample.monitor])
+        let transcript = Transcript()
+        var context = transcript.context(service: service, isRoot: false, decision: .revert)
+        context.interrupts = .process
+        context.confirmHiddenMode = {
+            close(terminal.window)
+            kill(getpid(), SIGHUP)
+            return SetCommand.askToKeep(
+                seconds: 5, input: terminal.descriptor, output: terminal.descriptor, isTerminal: true, interrupts: .process
+            )
+        }
+        let result = await ResoluteCommand.execute(["set", "--mode-id", "90", "--allow-hidden", "-d", "dell"], in: context)
+        #expect(result.code == 0)
+        #expect(service.changes == [
+            .init(displayID: 2, modeID: 90, scope: .session), .init(displayID: 2, modeID: 1, scope: .session),
+        ])
+        #expect(transcript.output.hasPrefix("Kept the previous mode: 1920 × 1080"))
+    }
+
+    /// `resolute set … 2>&1 | tee log` sends the prompt to tee, and Ctrl-C ends tee as well.
+    /// Writing to the pipe nobody reads must not end the command before the trial is undone.
+    @Test func aReaderThatWentAwayDuringThePromptUndoesTheTrial() async throws {
+        var log: [Int32] = [-1, -1]
+        try #require(pipe(&log) == 0)
+        // Stands in for the keyboard, and stays silent.
+        var keyboard: [Int32] = [-1, -1]
+        try #require(pipe(&keyboard) == 0)
+        let (tee, prompt, input, unused) = (log[0], log[1], keyboard[0], keyboard[1])
+        defer { [prompt, input, unused].forEach { close($0) } }
+        let service = FakeDisplays([Sample.monitor])
+        var context = Transcript().context(service: service, isRoot: false, decision: .revert)
+        context.interrupts = .process
+        context.confirmHiddenMode = {
+            close(tee)
+            kill(getpid(), SIGINT)
+            return SetCommand.askToKeep(seconds: 5, input: input, output: prompt, isTerminal: true, interrupts: .process)
+        }
+        let result = await ResoluteCommand.execute(["set", "--mode-id", "90", "--allow-hidden", "-d", "dell"], in: context)
+        #expect(result.code == 0)
+        #expect(service.changes == [
+            .init(displayID: 2, modeID: 90, scope: .session), .init(displayID: 2, modeID: 1, scope: .session),
+        ])
+    }
+
+    /// Warnings and errors go out the same way, during a trial too.
+    @Test func writingToAClosedTerminalIsGivenUpQuietly() throws {
+        let terminal = try Pseudoterminal()
+        defer { close(terminal.descriptor) }
+        close(terminal.window)
+        Output.write("Waiting up to 15 s for someone at the display to keep it…\n", to: terminal.descriptor)
+        Output.write("", to: -1)
+    }
+
+    @Test func writesAllOfTheText() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(pipe(&ends) == 0)
+        defer { ends.forEach { close($0) } }
+        Output.write("Kept the previous mode.\n", to: ends[1])
+        var bytes = [UInt8](repeating: 0, count: 64)
+        let count = read(ends[0], &bytes, bytes.count)
+        #expect(String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self) == "Kept the previous mode.\n")
+    }
+}
+
+/// A terminal as a command has it, with the end its window holds: closing `window` is what
+/// closing the terminal window does to the command.
+struct Pseudoterminal {
+    let window: Int32
+    let descriptor: Int32
+
+    init() throws {
+        window = posix_openpt(O_RDWR | O_NOCTTY)
+        try #require(window >= 0)
+        try #require(grantpt(window) == 0 && unlockpt(window) == 0)
+        descriptor = open(String(cString: ptsname(window)), O_RDWR | O_NOCTTY)
+        try #require(descriptor >= 0)
+    }
 }

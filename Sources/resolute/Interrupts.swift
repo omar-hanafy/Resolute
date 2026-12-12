@@ -76,7 +76,13 @@ final class Interrupts: Sendable {
         // Closing a terminal or asking the process to terminate must also undo a trial.
         // SIGKILL cannot be handled; logout remains the recovery boundary for that case.
         let previous = [SIGINT, SIGTERM, SIGHUP].map { ($0, signal($0, handler)) }
-        defer { for (number, oldHandler) in previous { signal(number, oldHandler) } }
+        // Nor may a reader that went away: `resolute set … 2>&1 | tee log` loses tee to the
+        // same Ctrl-C, and the next thing written would end the command before it undoes the trial.
+        let previousPipe = signal(SIGPIPE, SIG_IGN)
+        defer {
+            for (number, oldHandler) in previous { signal(number, oldHandler) }
+            signal(SIGPIPE, previousPipe)
+        }
         return try body()
     }
 }

@@ -25,7 +25,7 @@ struct ResoluteCommand: AsyncParsableCommand {
             if result.code == 0 {
                 print(message)
             } else {
-                FileHandle.standardError.write(Data((message + "\n").utf8))
+                Output.write(message + "\n", to: STDERR_FILENO)
             }
         }
         Foundation.exit(result.code)
@@ -189,7 +189,8 @@ struct CommandContext: Sendable {
         var context = CommandContext(
             service: SystemDisplayService(),
             write: { print($0) },
-            writeError: { FileHandle.standardError.write(Data(($0 + "\n").utf8)) },
+            // Said during a trial too, so a terminal that closed must not end the command.
+            writeError: { Output.write($0 + "\n", to: STDERR_FILENO) },
             // The prompt goes where the person reads it. Standard output piped elsewhere,
             // as with --json, carries only the result.
             confirmHiddenMode: { SetCommand.askToKeep(output: isatty(STDOUT_FILENO) != 0 ? STDOUT_FILENO : STDERR_FILENO) },
