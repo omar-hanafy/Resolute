@@ -102,6 +102,12 @@ enum HistorySample {
         )
     }
 
+    /// A store in a fresh folder that reads `clock`.
+    static func store(clock: SettableClock) throws -> HistoryStore {
+        let root = try makeTemporaryDirectory().appending(path: "Support/Resolute", directoryHint: .isDirectory)
+        return HistoryStore(locations: SupportLocations(root: root), maximumFileSize: 1 << 20, owner: nil, now: { clock.now })
+    }
+
     /// Removes the folder `store(…)` made.
     static func remove(_ store: HistoryStore) {
         try? FileManager.default.removeItem(at: store.locations.root.deletingLastPathComponent().deletingLastPathComponent())
@@ -115,6 +121,21 @@ enum HistorySample {
 
     static func lines(of store: HistoryStore) throws -> [String] {
         try String(contentsOf: store.locations.historyFile, encoding: .utf8).split(separator: "\n").map(String.init)
+    }
+}
+
+/// A clock a test sets, as a person or the network sets the Mac's.
+final class SettableClock: Sendable {
+    private let date: OSAllocatedUnfairLock<Date>
+
+    init(_ date: Date) {
+        self.date = OSAllocatedUnfairLock(initialState: date)
+    }
+
+    var now: Date { date.withLock { $0 } }
+
+    func set(_ date: Date) {
+        self.date.withLock { $0 = date }
     }
 }
 
@@ -206,9 +227,120 @@ enum HistorySample {
         var second = HistorySample.entry(5)
         second.source = .menu
         let newest = HistorySample.entry(1)
-        for entry in [older, first, newest, second] { try store.append(entry) }
+        for entry in [older, first, second, newest] { try store.append(entry) }
         #expect(try store.entries().map(\.id) == [newest.id, second.id, first.id, older.id])
         #expect(try store.entries(matching: .all, limit: 2).map(\.id) == [newest.id, second.id])
+    }
+
+    /// Two processes whose changes end together each read the clock, then wait their turn to
+    /// append, so the one that ended a moment later can come first in the file.
+    @Test func sortsChangesThatEndedInOneMomentByTheirDates() throws {
+        let store = try HistorySample.store()
+        defer { HistorySample.remove(store) }
+        let older = HistorySample.entry(30)
+        let later = HistorySample.entry(1)
+        let waited = HistorySample.entry(1 + 2.0 / 60)
+        for entry in [older, later, waited] { try store.append(entry) }
+        #expect(try store.entries() == [later, waited, older])
+    }
+
+    /// The reviewer's case in the store: a change recorded while the clock was an hour ahead,
+    /// then one after the clock was set right. The second is the newest, whatever the dates say.
+    @Test func believesTheOrderOfTheLinesOverAClockThatWasAhead() throws {
+        let clock = SettableClock(HistorySample.now.addingTimeInterval(60 * 60))
+        let store = try HistorySample.store(clock: clock)
+        defer { HistorySample.remove(store) }
+        let agent = HistoryRecorder(
+            store: store, source: .agent(name: "Claude Code", app: "Terminal"), onFailure: { _ in },
+            now: { clock.now }, loginSession: { HistorySample.session }
+        )
+        let dell = HistorySample.dell
+        let ahead = try #require(agent.recordSwitch(of: HistorySample.on(dell, at: 1), to: dell.modes[1], outcome: .applied))
+        clock.set(HistorySample.now.addingTimeInterval(60))
+        let newest = try #require(agent.recordSwitch(of: HistorySample.on(dell, at: 2), to: dell.modes[2], outcome: .applied))
+
+        let entries = try store.entries()
+        #expect(entries.map(\.id) == [newest.id, ahead.id])
+        // The change from the clock that was ahead reads as no later than the one after it.
+        #expect(entries.map(\.date) == [newest.date, newest.date])
+        let timeline = HistoryTimeline(entries: entries)
+        #expect(timeline.entries.map(\.id) == [newest.id, ahead.id])
+        #expect(timeline.lastOutsideChange?.id == newest.id)
+        #expect(timeline.canUndoWithoutLaterChanges(entries[0]))
+        #expect(!timeline.canUndoWithoutLaterChanges(entries[1]))
+        // The panel's Undo puts back what the newest change replaced: 2560 × 1440 at 60 Hz.
+        let shown = try #require(timeline.lastOutsideChange)
+        let plan = HistoryUndo.plan(
+            for: shown, in: timeline, displays: [HistorySample.on(dell, at: 3)], loginSession: HistorySample.session
+        )
+        #expect(plan == .switchMode(display: HistorySample.on(dell, at: 3), mode: dell.modes[1]))
+    }
+
+    /// Once its date has passed, a date from a clock that was ahead looks like any other. The
+    /// order of the lines still holds: the changes after it read as no earlier than it.
+    @Test func believesTheOrderOfTheLinesOnceADateFromAClockAheadHasPassed() throws {
+        let store = try HistorySample.store()
+        defer { HistorySample.remove(store) }
+        let ahead = HistorySample.entry(10)
+        let after = HistorySample.entry(50)
+        let newest = HistorySample.entry(1)
+        for entry in [ahead, after, newest] { try store.append(entry) }
+        let entries = try store.entries()
+        #expect(entries.map(\.id) == [newest.id, after.id, ahead.id])
+        #expect(entries.map(\.date) == [newest.date, ahead.date, ahead.date])
+    }
+
+    /// A change recorded while the clock was far behind, as after a flat clock battery, is
+    /// no older than the changes before it, and hides none of them.
+    @Test func keepsWhatCameBeforeAChangeFromAClockThatWasBehind() throws {
+        let store = try HistorySample.store()
+        defer { HistorySample.remove(store) }
+        let first = HistorySample.entry(30)
+        let second = HistorySample.entry(20)
+        let behind = HistorySample.entry(25 * 365 * 24 * 60)
+        let newest = HistorySample.entry(10)
+        for entry in [first, second, behind, newest] { try store.append(entry) }
+        let entries = try store.entries()
+        #expect(entries.map(\.id) == [newest.id, behind.id, second.id, first.id])
+        #expect(entries.map(\.date) == [newest.date, second.date, second.date, first.date])
+        // A prune keeps them too.
+        try store.prune()
+        #expect(try HistorySample.lines(of: store).count == 4)
+        #expect(try store.entries().map(\.id) == [newest.id, behind.id, second.id, first.id])
+    }
+
+    /// Nothing whose date has passed was appended after them, so nothing says when changes
+    /// dated after now ended: they keep their dates, in the order of their lines.
+    @Test func keepsTheLastChangesFromAClockThatIsAheadInTheirOrder() throws {
+        let store = try HistorySample.store()
+        defer { HistorySample.remove(store) }
+        let earlier = HistorySample.entry(5)
+        let ahead = HistorySample.entry(-60)
+        let further = HistorySample.entry(-30)
+        let last = HistorySample.entry(-90)
+        for entry in [earlier, ahead, further, last] { try store.append(entry) }
+        let entries = try store.entries()
+        #expect(entries.map(\.id) == [last.id, further.id, ahead.id, earlier.id])
+        #expect(entries.map(\.date) == [last.date, ahead.date, ahead.date, earlier.date])
+    }
+
+    /// A date from a clock that was ahead does not outlive the changes made after it.
+    @Test func dropsAChangeFromAClockThatWasAheadWithTheChangesAfterIt() throws {
+        let store = try HistorySample.store()
+        defer { HistorySample.remove(store) }
+        let ahead = HistorySample.entry(-30 * 24 * 60)
+        let old = HistorySample.entry(7 * 24 * 60 + 1)
+        try store.append(ahead)
+        // The change from the clock that was ahead is the first line, so the next change prunes.
+        try store.append(old)
+        #expect(try store.entries().isEmpty)
+        #expect(try HistorySample.lines(of: store).isEmpty)
+
+        let recent = HistorySample.entry(1)
+        try store.append(ahead)
+        try store.append(recent)
+        #expect(try store.entries().map(\.id) == [recent.id, ahead.id])
+        #expect(try HistorySample.lines(of: store).count == 2)
     }
 
     @Test func filtersByWhereChangesCameFrom() throws {

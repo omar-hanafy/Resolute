@@ -161,7 +161,7 @@ An array of the changes History lists, newest first, after `--source` and `--lim
 | Key | Type | Meaning |
 |---|---|---|
 | `id` | string | The change's ID. |
-| `date` | string | When the change ended: ISO 8601, in UTC. |
+| `date` | string | When the change ended: ISO 8601, in UTC. Changes are listed in the order they ended; a date that contradicts that order, because the clock was set since, is given as the date of the change it must come before or after. |
 | `source` | string | Where it was asked for: `panel`, `menu`, `window`, `dock`, `keyboard` (a shortcut that works from anywhere), `terminal` (a person running `resolute`), `agent` or `shortcuts`. |
 | `agent` | string or null | The agent that ran `resolute`, such as `Claude Code`. |
 | `app` | string or null | The terminal or app `resolute` ran in, such as `Terminal`. |

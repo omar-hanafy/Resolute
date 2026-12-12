@@ -125,7 +125,8 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
 - **Presets.** A mode for every display (and mirroring), applied from the panel, the Dock,
   a shortcut, or `resolute preset apply`. Listed modes only.
 - **History.** Every switch from the panel, menu, window, Dock, command line and agents,
-  kept 7 days, with Undo. The command line writes it too.
+  kept 7 days, with Undo. The command line writes it too. Its order is the order the
+  changes ended in, also after the clock was set: the file's lines say so, not their dates.
 - **Picture & Name.** A picture ("skin") and name written to the display's override
   file with its custom resolutions.
 - **Sharp Scaling.** Retina-style sizes for standard 1080p and 1440p monitors, written to
