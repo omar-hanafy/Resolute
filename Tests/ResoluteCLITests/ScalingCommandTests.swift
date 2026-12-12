@@ -114,6 +114,25 @@ enum ScalingSample {
             """)
     }
 
+    /// "same size as now" is the size the display uses, which need not be the panel's own.
+    @Test func marksTheSizeTheDisplayUsesNow() async throws {
+        let (root, staged) = try staged()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let output = try await scaling(["plan", "--drawing-limit", "6144"], at: staged, display: ScalingSample.asus(current: 4)).output
+        #expect(output == """
+            ASUS PA278QV · 2560 × 1440 panel · this Mac draws up to 6144 px wide on it
+              1600 × 900    drawn at 3200 × 1800    text 60% larger
+              1920 × 1080   drawn at 3840 × 2160    same size as now
+              2048 × 1152   drawn at 4096 × 2304    text 25% larger
+              2304 × 1296   drawn at 4608 × 2592    text 11% larger
+              2560 × 1440   drawn at 5120 × 2880    the panel’s own size
+            """)
+        // At a size that is none of the steps, none is the same as now.
+        let elsewhere = try await scaling(["plan", "--drawing-limit", "6144"], at: staged, display: ScalingSample.asus(current: 5)).output
+        #expect(!elsewhere.contains("same size as now"))
+        #expect(elsewhere.hasSuffix("the panel’s own size"))
+    }
+
     @Test func marksTheSizesThisMacCantDraw() async throws {
         let (root, staged) = try staged()
         defer { try? FileManager.default.removeItem(at: root) }

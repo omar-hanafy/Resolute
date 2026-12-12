@@ -121,7 +121,10 @@ struct PlanSharpScaling: ParsableCommand, ContextCommand {
     /// row per size, two spaces in, its columns three and then four spaces apart.
     static func text(_ plan: SharpScalingPlan, display: Display) -> String {
         let header = "\(display.name) · \(plan.native.sizeText) panel · \(ScalingCommand.limitPhrase(plan.limit))"
-        let rows = plan.steps.map { step in [step.size.sizeText, "drawn at \(step.size.drawnText)", note(for: step, in: plan)] }
+        let current = display.currentMode.map { SharpSize($0) }
+        let rows = plan.steps.map { step in
+            [step.size.sizeText, "drawn at \(step.size.drawnText)", note(for: step, in: plan, current: current)]
+        }
         var widths = [0, 0]
         for row in rows {
             widths[0] = max(widths[0], row[0].count)
@@ -134,12 +137,15 @@ struct PlanSharpScaling: ParsableCommand, ContextCommand {
         return ([header] + lines).joined(separator: "\n")
     }
 
-    /// "text 60% larger", "same size as now", or why the size is left out.
-    static func note(for step: SharpScalingPlan.Step, in plan: SharpScalingPlan) -> String {
+    /// "text 60% larger" than at the panel's own size, "same size as now" for the size the
+    /// display uses, "the panel’s own size" when that is another one, or why the size is
+    /// left out. The app's sheet says the same.
+    static func note(for step: SharpScalingPlan.Step, in plan: SharpScalingPlan, current: SharpSize?) -> String {
         guard step.fits else {
             return plan.limit.isTooWide(step.size) ? "left out: wider than this Mac draws" : "left out: taller than this Mac draws"
         }
-        return step.size == plan.native ? "same size as now" : "text \(step.textLarger)% larger"
+        if step.size == current { return "same size as now" }
+        return step.textLarger > 0 ? "text \(step.textLarger)% larger" : "the panel’s own size"
     }
 
     static func json(_ plan: SharpScalingPlan, display: Display) -> String {
