@@ -221,7 +221,13 @@ struct TurnOnSharpScaling: AsyncParsableCommand, ContextCommand {
             SharpScalingStatus.sharpMode(for: size, on: display, keeping: display.currentMode) == nil ? size : nil
         }
         // Nothing to change needs no administrator rights, so check before asking for them.
-        let preview = try SharpScalingSetup(file: store.editableFile(for: key), sizes: chosen, offered: [], switchTo: deferred, now: Date())
+        // The sizes decide: with these saved already, the switch on record stays as it is,
+        // since a later switch is not worth a password and running this again makes it.
+        let file = try store.editableFile(for: key)
+        let saved = try SharpScalingRecord(in: file.override)
+        let preview = try SharpScalingSetup(
+            file: file, sizes: chosen, offered: [], switchTo: saved?.switchTo, switchFrom: saved?.switchFrom, now: Date()
+        )
         var wrote: SharpScalingSetup?
         if preview.hasChanges {
             let writer = SharpScalingWriter(store: store, installer: try location.installer(in: context))

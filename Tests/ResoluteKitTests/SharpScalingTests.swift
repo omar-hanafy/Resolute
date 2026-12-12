@@ -351,11 +351,49 @@ final class CountingRunner: CommandRunning, @unchecked Sendable {
         )
         let again = try SharpScalingSetup(
             file: file(first.override.readFromFile()), sizes: SharpFixture.designSizes.reversed(), offered: [],
-            switchTo: SharpSize(width: 2560, height: 1440), now: SharpFixture.fixedDate.addingTimeInterval(60)
+            switchTo: nil, now: SharpFixture.fixedDate.addingTimeInterval(60)
         )
         #expect(!again.hasChanges)
         #expect(again.added.isEmpty)
         #expect(again.removed.isEmpty)
+    }
+
+    /// The sizes being saved already doesn't drop a switch asked for with them, nor keep one
+    /// that is no longer asked for: either is a change to write.
+    @Test func writesASwitchAskedForWithSizesThatAreSavedAlready() throws {
+        let native = SharpSize(width: 2560, height: 1440)
+        let origin = SharpScalingRecord.SwitchOrigin(SharpFixture.monitor())
+        let later = SharpFixture.fixedDate.addingTimeInterval(60)
+        let first = try SharpScalingSetup(
+            file: file(SharpFixture.customOverride), sizes: SharpFixture.designSizes, offered: [], switchTo: nil, now: SharpFixture.fixedDate
+        )
+        let asked = try SharpScalingSetup(
+            file: file(first.override.readFromFile()), sizes: SharpFixture.designSizes, offered: [], switchTo: native,
+            switchFrom: origin, now: later
+        )
+        #expect(asked.hasChanges)
+        #expect(asked.added.isEmpty)
+        #expect(asked.removed.isEmpty)
+        #expect(asked.record.switchTo == native)
+        // What the file was before Sharp Scaling stays on record.
+        #expect(asked.record.original == first.record.original)
+
+        let same = try SharpScalingSetup(
+            file: file(asked.override.readFromFile()), sizes: SharpFixture.designSizes, offered: [], switchTo: native,
+            switchFrom: origin, now: later
+        )
+        #expect(!same.hasChanges)
+        let dropped = try SharpScalingSetup(
+            file: file(asked.override.readFromFile()), sizes: SharpFixture.designSizes, offered: [], switchTo: nil, now: later
+        )
+        #expect(dropped.hasChanges)
+        var elsewhere = SharpFixture.monitor(current: 4)
+        elsewhere.serialNumber = 9
+        let moved = try SharpScalingSetup(
+            file: file(asked.override.readFromFile()), sizes: SharpFixture.designSizes, offered: [], switchTo: native,
+            switchFrom: SharpScalingRecord.SwitchOrigin(elsewhere), now: later
+        )
+        #expect(moved.hasChanges)
     }
 
     @Test func takesOutOnlyTheSizesItWroteWhenTheSelectionShrinks() throws {

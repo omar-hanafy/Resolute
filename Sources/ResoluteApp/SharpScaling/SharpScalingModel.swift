@@ -99,7 +99,9 @@ final class SharpScalingModel {
         switchToSharpSizes(on: displays)
     }
 
-    /// Reads every display's override again; `displays` defaults to the app model's.
+    /// Reads every display's override again; `displays` defaults to the app model's. The app
+    /// model does when it reads the displays again, as the panel or the window opens: the
+    /// `resolute` command and the window's editors change the files too.
     func reload(_ displays: [Display]? = nil) {
         let displays = displays ?? app?.displays ?? []
         var fresh: [CGDirectDisplayID: DisplayState] = [:]
@@ -392,7 +394,6 @@ final class SharpScalingModel {
                 isSwitchWaiting = false
                 // The countdown may have ended in a mode of the person's choosing.
                 app.refresh()
-                reload(app.displays)
                 switchToSharpSizes(on: app.displays)
             }
             return
@@ -443,7 +444,6 @@ final class SharpScalingModel {
                 guard let self, let app = self.app else { return }
                 isSwitchWaitingForAnswer = false
                 app.refresh()
-                reload(app.displays)
                 switchToSharpSizes(on: app.displays)
             }
         }

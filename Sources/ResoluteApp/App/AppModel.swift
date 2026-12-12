@@ -133,9 +133,10 @@ final class AppModel {
 
     // MARK: - Reading
 
-    /// Reads the displays, the override files, Launch at Login, the presets and History
-    /// again. Called when the panel or the window opens, so they never show a stale mode;
-    /// values that did not change are left alone, so nothing observing them redraws.
+    /// Reads the displays, the override files with Sharp Scaling's state, Launch at Login,
+    /// the presets and History again. Called when the panel or the window opens, so they
+    /// never show a stale mode; values that did not change are left alone, so nothing
+    /// observing them redraws.
     func refresh() {
         let fresh = Self.ordered(service.displays())
         for display in fresh {
@@ -156,6 +157,8 @@ final class AppModel {
         if state != launchAtLogin { launchAtLogin = state }
         reloadPresets()
         reloadHistory()
+        // `resolute scaling` and the window's editors write the override files too.
+        sharpScaling.reload(fresh)
     }
 
     /// Reads the presets file again; the command line changes it too. A file that can't be

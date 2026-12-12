@@ -661,6 +661,70 @@ struct FailingRunner: CommandRunning {
         #expect(!editors.isWorking)
     }
 
+    // MARK: - Changes made outside the app
+
+    /// A writer as `resolute scaling` uses one, on the same override files.
+    var commandLine: SharpScalingWriter {
+        let locations = OverrideLocations.staged(at: root)
+        return SharpScalingWriter(
+            store: OverrideStore(locations: locations), installer: OverrideInstaller(locations: locations, runner: ShellCommandRunner())
+        )
+    }
+
+    /// `resolute scaling on` and `off` while the app runs: the panel and the window read the
+    /// files again as they open, so they say what is saved now.
+    @Test func showsWhatTheCommandLineChangedOnceThePanelOrWindowOpens() async throws {
+        try await commandLine.turnOn(for: Self.asus, sizes: Self.sizes, switchTo: nil)
+        model.refresh()
+        var display = try asus()
+        #expect(sharp.headerBadge(for: display) == "Sharp Scaling saved")
+        #expect(sharp.offer(for: display) == nil)
+        #expect(sharp.plan(for: display) == nil)
+
+        try await commandLine.turnOff(for: OverrideKey(display: Self.asus))
+        model.refresh()
+        display = try asus()
+        #expect(sharp.headerBadge(for: display) == nil)
+        #expect(sharp.offer(for: display) != nil)
+    }
+
+    /// The command line saved the same sizes a moment before Add 5 Sizes…, without a switch.
+    /// The switch chosen in the sheet is saved all the same, rather than dropped with a
+    /// sheet that closes as if it had been.
+    @Test func savesTheSwitchChosenInTheSheetWhenTheSizesAreSavedAlready() async throws {
+        let display = try asus()
+        try await commandLine.turnOn(for: Self.asus, sizes: Self.sizes, switchTo: nil)
+        #expect(await sharp.turnOn(for: display, sizes: Self.sizes, switchTo: Self.native))
+        #expect(errors.titles.isEmpty)
+        let installed = try #require(try OverrideStore(locations: .staged(at: root)).installedOverride(for: OverrideKey(display: Self.asus)))
+        let record = try #require(try SharpScalingRecord(in: installed))
+        #expect(record.switchTo == Self.native)
+        #expect(record.switchFrom == SharpScalingRecord.SwitchOrigin(Self.asus))
+        // And made once the display is back.
+        reconnect(offering: Self.sizes)
+        let back = try asus()
+        #expect(sharp.isSharp(back))
+    }
+
+    /// Remove Override… in the window takes Sharp Scaling out with the file, and the page
+    /// says so at once.
+    @Test func followsTheWindowsEditorsWhenTheyWriteTheFile() async throws {
+        try stageSetup()
+        let locations = OverrideLocations.staged(at: root)
+        let editors = DisplayEditors(
+            model: model, store: OverrideStore(locations: locations),
+            installer: OverrideInstaller(locations: locations, runner: ShellCommandRunner()), icons: DisplayEditorsTests.everyIcon
+        )
+        let editor = editors.editor(for: OverrideKey(display: Self.asus))
+        let before = try asus()
+        #expect(sharp.headerBadge(for: before) == "Sharp Scaling saved")
+        await editor.removeOverride()
+        #expect(!FileManager.default.fileExists(atPath: installedFile.path(percentEncoded: false)))
+        let after = try asus()
+        #expect(sharp.headerBadge(for: after) == nil)
+        #expect(sharp.plan(for: after) != nil)
+    }
+
     @Test func undoSetupPutsBackTheFileFromBefore() async throws {
         _ = await sharp.turnOn(for: try asus(), sizes: Self.sizes, switchTo: nil)
         #expect(FileManager.default.fileExists(atPath: installedFile.path(percentEncoded: false)))

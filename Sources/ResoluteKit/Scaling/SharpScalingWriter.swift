@@ -23,9 +23,9 @@ public struct SharpScalingWriter: Sendable {
     }
 
     /// Writes `sizes` as `display`'s sharp sizes, keeping the override's other entries and
-    /// keys; see `SharpScalingSetup`. Writes nothing when the file holds them already. A
-    /// switch asked for with `switchTo` is for `display` in the mode it uses now, which go
-    /// on record with it.
+    /// keys; see `SharpScalingSetup`. Writes nothing when the file holds them already, with
+    /// the same switch. A switch asked for with `switchTo` is for `display` in the mode it
+    /// uses now, which go on record with it.
     @discardableResult
     public func turnOn(for display: Display, sizes: [SharpSize], switchTo: SharpSize?) async throws -> SharpScalingSetup {
         try await turnOn(for: display, sizes: sizes, switchTo: switchTo, switchFrom: SharpScalingRecord.SwitchOrigin(display))

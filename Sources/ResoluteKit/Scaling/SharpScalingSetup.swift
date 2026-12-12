@@ -11,7 +11,8 @@ public struct SharpScalingSetup: Sendable {
     public var removed: [SharpSize]
     /// True when the display has an installed file, which installing backs up first.
     public var replacesFile: Bool
-    /// False when the file holds Sharp Scaling with these sizes already: nothing to write.
+    /// False when the file holds Sharp Scaling with these sizes and this switch already:
+    /// nothing to write.
     public var hasChanges: Bool
 
     /// Merges `sizes` into the override in `file`, keeping its other entries and keys. Each
@@ -79,6 +80,9 @@ public struct SharpScalingSetup: Sendable {
         self.added = added
         removed = dropped
         replacesFile = file.installedState != .absent
+        // A switch asked for, or no longer asked for, is saved too: the sizes alone being
+        // there already would drop it without a word.
         hasChanges = previous?.sizes != wanted || !added.isEmpty || !dropped.isEmpty
+            || previous?.switchTo != record.switchTo || previous?.switchFrom != record.switchFrom
     }
 }

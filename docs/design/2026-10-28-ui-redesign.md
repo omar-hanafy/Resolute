@@ -196,6 +196,12 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
   nothing tells them apart neither is switched, and each page offers the sharp size instead.
   `resolute scaling on --switch` saves the switch only when macOS can't make it yet; one
   the command made itself shows in History, which the app reads before making its own.
+- **Sharp Scaling's state is the file.** `resolute scaling` and the window's editors write
+  the same override files, so the app reads Sharp Scaling's state again with the displays
+  (`AppModel.refresh`): when the panel or the window opens, when a display page comes back
+  into use, and after an editor's save. Add N Sizes… writes also when the sizes are saved
+  already and only the switch differs, so the choice in the sheet is never dropped; the
+  command line leaves the switch on record alone in that case and switches when run again.
 - **All Modes and the keyboard.** Choosing a row switches the display, so ↑ and ↓ only
   highlight a row and Return or Space chooses it (`DataTable(choosesWithReturn:)`).
 - **Shortcuts that work from anywhere.** The recorder takes every key while it records, ⌘W

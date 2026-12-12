@@ -242,6 +242,26 @@ enum ScalingSample {
         #expect(store(root).backups(for: key).isEmpty)
     }
 
+    /// With the sizes saved already, running on again writes nothing, with --switch or
+    /// without: the switch on record for the app stays as it was asked.
+    @Test func keepsTheSwitchOnRecordWhenTheSizesAreSavedAlready() async throws {
+        let (root, staged) = try staged()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await scaling(["on", "--switch"], at: staged)
+        let before = installedBytes(root)
+        let asked = try #require(try record(root))
+        #expect(asked.switchTo == SharpSize(width: 2560, height: 1440))
+
+        let again = try await scaling(["on"], at: staged).output
+        #expect(again == "Sharp Scaling is already on for ASUS PA278QV with these sizes. Reconnect the display or restart to use them.")
+        // At another size now, where --switch would ask for another sharp size.
+        let moved = try await scaling(["on", "--switch"], at: staged, display: ScalingSample.asus(current: 4)).output
+        #expect(moved.hasSuffix("Run this again after the reconnect to switch to the sharp 1920 × 1080."))
+        #expect(installedBytes(root) == before)
+        #expect(try record(root) == asked)
+        #expect(store(root).backups(for: key).isEmpty)
+    }
+
     /// 68:2089's Remove Skipped Size, from the command line: on again without the skipped size.
     @Test func takesOutASizeMacOSSkipped() async throws {
         let (root, staged) = try staged()
