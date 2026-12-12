@@ -267,7 +267,7 @@ final class SharpScalingModel {
     @discardableResult
     func turnOn(for display: Display, sizes: [SharpSize], switchTo: SharpSize?) async -> Bool {
         let written = await write(on: display, failureTitle: "Sharp Scaling could not be set up") { writer in
-            try await writer.turnOn(for: display, sizes: sizes, switchTo: switchTo)
+            try await writer.turnOn(for: display, sizes: sizes, switchTo: switchTo).hasChanges
         }
         if written {
             if setupRequest == display.id { setupRequest = nil }
@@ -287,7 +287,7 @@ final class SharpScalingModel {
         case .off?, .waiting?, nil: wasInUse = false
         }
         let removed = await write(on: display, failureTitle: "Sharp Scaling could not be removed") { writer in
-            _ = try await writer.turnOff(for: key)
+            try await writer.turnOff(for: key) != nil
         }
         if removed {
             if wasInUse { removedAwaitingReconnect[key] = now() }
@@ -305,7 +305,7 @@ final class SharpScalingModel {
         }
         let key = OverrideKey(display: display)
         let written = await write(on: display, failureTitle: "The skipped sizes could not be removed") { writer in
-            try await writer.turnOn(for: display, sizes: status.available, keepingSwitchOf: record)
+            try await writer.turnOn(for: display, sizes: status.available, keepingSwitchOf: record).hasChanges
         }
         guard written else { return false }
         reload()
@@ -340,11 +340,11 @@ final class SharpScalingModel {
 
     /// Runs one change through the writer, off the main thread, with `working` set; none
     /// while another change or a save in the window is being written, which is said, as the
-    /// window's editors say it. The password prompt's Cancel is no error; the file changing
-    /// under the change and another command holding the overrides are said in words the
-    /// person can act on.
+    /// window's editors say it. `change` returns whether it wrote the file. The password
+    /// prompt's Cancel is no error; the file changing under the change and another command
+    /// holding the overrides are said in words the person can act on.
     private func write(
-        on display: Display, failureTitle: String, _ change: @escaping @Sendable (SharpScalingWriter) async throws -> Void
+        on display: Display, failureTitle: String, _ change: @escaping @Sendable (SharpScalingWriter) async throws -> Bool
     ) async -> Bool {
         guard working == nil, !isEditorWriting() else {
             showError(Failure("Another override is being written. Try again once it has finished."), failureTitle)
@@ -354,7 +354,12 @@ final class SharpScalingModel {
         defer { working = nil }
         let writer = SharpScalingWriter(store: store, installer: installer)
         do {
-            try await change(writer)
+            if try await change(writer) {
+                // The file is there only now. A display that connected before, also while
+                // the password prompt was up, read the one from before, whatever time the
+                // new one says it was saved.
+                connectedAt[OverrideKey(display: display)] = nil
+            }
             return true
         } catch ResoluteError.cancelled {
             return false

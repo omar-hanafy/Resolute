@@ -661,6 +661,30 @@ struct FailingRunner: CommandRunning {
         #expect(!editors.isWorking)
     }
 
+    /// The display is unplugged and plugged back in while the administrator password is
+    /// asked for. It read the file from before, so the sizes still wait for a reconnect:
+    /// they were not skipped. The next reconnect counts as ever.
+    @Test func keepsWaitingAfterAReconnectDuringThePasswordPrompt() async throws {
+        let gate = Gate()
+        sharp.installer = OverrideInstaller(locations: .staged(at: root), runner: GatedRunner(gate: gate))
+        let asus = try asus()
+        let sharp = sharp
+        let writing = Task { await sharp.turnOn(for: asus, sizes: Self.sizes, switchTo: nil) }
+        for _ in 0..<1000 where sharp.working == nil { await Task.yield() }
+        #expect(sharp.working == Self.asus.id)
+        reconnect(offering: [])
+        await gate.open()
+        #expect(await writing.value)
+
+        let saved = try self.asus()
+        #expect(sharp.headerBadge(for: saved) == "Sharp Scaling saved")
+        #expect(sharp.banner(for: saved)?.text.title == "Reconnect ASUS PA278QV to finish")
+        // After the save, a reconnect that brings none of the sizes means macOS skipped them.
+        reconnect(offering: [])
+        let back = try self.asus()
+        #expect(sharp.banner(for: back)?.text.title == "macOS added none of the 5 sizes")
+    }
+
     // MARK: - Changes made outside the app
 
     /// A writer as `resolute scaling` uses one, on the same override files.
