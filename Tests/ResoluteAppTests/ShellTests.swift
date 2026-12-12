@@ -66,6 +66,34 @@ func offscreenWindow() -> NSWindow {
         #expect(applied.policies == [.regular, .accessory])
     }
 
+    /// ⌘Q closes Resolute's windows instead of quitting. It used to count the Resolute window
+    /// alone, so with Welcome still open the next ⌘Q quit Resolute.
+    @Test func commandQClosesEveryOpenWindowWelcomeIncluded() {
+        let main = offscreenWindow()
+        let welcome = offscreenWindow()
+        controller.windowWillOpen(main)
+        controller.track(welcome)
+        #expect(Set(controller.windows.map(ObjectIdentifier.init)) == [ObjectIdentifier(main), ObjectIdentifier(welcome)])
+        // The Resolute window closes first; Welcome alone still makes ⌘Q close a window.
+        controller.windowDidClose(main)
+        #expect(controller.windows == [welcome])
+        let commandQ = TerminationPolicy.State(request: .commandQ, hasOpenWindow: !controller.windows.isEmpty)
+        #expect(TerminationPolicy.decide(commandQ) == .closeWindows)
+        controller.closeWindows()
+        #expect(controller.windows.isEmpty)
+        #expect(controller.policy == .accessory)
+        let next = TerminationPolicy.State(request: .commandQ, hasOpenWindow: !controller.windows.isEmpty)
+        #expect(TerminationPolicy.decide(next) == .quit(asking: []))
+    }
+
+    /// A window that went away without closing is no window to close.
+    @Test func forgetsAWindowThatIsGone() {
+        autoreleasepool {
+            controller.windowWillOpen(offscreenWindow())
+        }
+        #expect(controller.windows.isEmpty)
+    }
+
     @Test func leavesTheDockWhenTheResoluteWindowCloses() throws {
         let model = AppModel(environment: .gallery())
         let navigation = WindowNavigation(route: model.defaultRoute)

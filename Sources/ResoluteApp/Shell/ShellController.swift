@@ -72,9 +72,10 @@ final class ShellController: AppShell {
         window.show()
     }
 
-    /// Whether the Resolute window is open; minimized counts.
+    /// Whether a window of Resolute's is open, the Resolute window or Welcome; minimized
+    /// counts. They are the windows that keep Resolute in the Dock.
     var hasOpenWindow: Bool {
-        window.isOpen
+        !activation.windows.isEmpty
     }
 
     /// Answers `applicationShouldTerminate(_:)`: refuses during a switch or a write, closes
@@ -95,7 +96,7 @@ final class ShellController: AppShell {
             NSSound.beep()
             return .terminateCancel
         case .closeWindows:
-            window.performClose()
+            activation.closeWindows()
             return .terminateCancel
         case .quit(let questions):
             for question in questions {

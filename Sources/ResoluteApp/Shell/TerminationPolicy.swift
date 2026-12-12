@@ -51,7 +51,7 @@ enum TerminationRequest: Equatable, Sendable {
 enum TerminationPolicy {
     struct State: Equatable {
         var request: TerminationRequest
-        /// The Resolute window, or the Custom Resolutions editor, is open.
+        /// A window of Resolute's is open: the Resolute window or Welcome.
         var hasOpenWindow = false
         /// The panel has the keyboard: ⌘Q there quits, as the panel's Quit Resolute says.
         var isPanelKey = false
