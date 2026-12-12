@@ -392,7 +392,12 @@ struct TurnOffSharpScaling: AsyncParsableCommand, ContextCommand {
 struct ShowSharpScalingStatus: ParsableCommand, ContextCommand {
     static let configuration = CommandConfiguration(
         commandName: "status",
-        abstract: "Say whether Sharp Scaling is on for a display, and which sizes macOS accepted."
+        abstract: "Say whether Sharp Scaling is on for a display, and which sizes macOS accepted.",
+        discussion: """
+            macOS reads the override file when the display connects, which this command can't see. Saved sizes that macOS \
+            doesn't offer count as waiting until it offers one it didn't offer before, or the Mac has restarted; after \
+            that they count as skipped. The Resolute app sees the display reconnect and tells at once.
+            """
     )
 
     @OptionGroup var target: DisplayOptions

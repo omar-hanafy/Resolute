@@ -49,13 +49,13 @@ final class SharpScalingModel {
     @ObservationIgnored var systemStart: Date? = SharpScalingStatus.systemStart()
     @ObservationIgnored var now: () -> Date = { Date() }
     @ObservationIgnored let switchLog: SharpScalingSwitchLog
+    /// When each display last connected while Resolute watched, also before this launch.
+    @ObservationIgnored var connections: SharpScalingConnectionLog
     @ObservationIgnored private let preferences: Preferences
     @ObservationIgnored private let showError: @MainActor (any Error, String) -> Void
     @ObservationIgnored private var limit: DrawingLimit?
     /// The displays connected at the last change, by override file; nil before the first.
     @ObservationIgnored private var connected: Set<OverrideKey>?
-    /// When each display last connected while Resolute was running.
-    @ObservationIgnored private var connectedAt: [OverrideKey: Date] = [:]
     /// Each display's state at the last read, kept while it is away, so its page can say
     /// when it became ready.
     @ObservationIgnored private var lastStages: [OverrideKey: SharpScalingStatus.State?] = [:]
@@ -69,6 +69,7 @@ final class SharpScalingModel {
             ? .privileged
             : OverrideInstaller(locations: environment.overrides.locations, runner: ShellCommandRunner())
         switchLog = SharpScalingSwitchLog(defaults: isLive ? .standard : nil)
+        connections = SharpScalingConnectionLog(defaults: isLive ? .standard : nil)
     }
 
     /// The largest drawing this Mac makes for an external display, read once.
@@ -89,10 +90,10 @@ final class SharpScalingModel {
         let keys = Set(displays.map { OverrideKey(display: $0) })
         if let connected {
             let date = now()
-            for key in keys.subtracting(connected) { connectedAt[key] = date }
+            for key in keys.subtracting(connected) { connections.noteConnection(of: key, at: date) }
         }
         connected = keys
-        for (key, removed) in removedAwaitingReconnect where (connectedAt[key] ?? .distantPast) >= removed {
+        for (key, removed) in removedAwaitingReconnect where (connections.lastConnection(of: key) ?? .distantPast) >= removed {
             removedAwaitingReconnect[key] = nil
         }
         reload(displays)
@@ -145,9 +146,10 @@ final class SharpScalingModel {
         return state
     }
 
-    /// Whether `key`'s display connected after `date` while Resolute was running.
+    /// Whether Resolute saw `key`'s display connect after `date`, in this launch or an
+    /// earlier one.
     private func hasReconnected(_ key: OverrideKey, since date: Date) -> Bool {
-        connectedAt[key].map { $0 > date } ?? false
+        connections.lastConnection(of: key).map { $0 > date } ?? false
     }
 
     // MARK: - What the panel and the page show
@@ -358,7 +360,7 @@ final class SharpScalingModel {
                 // The file is there only now. A display that connected before, also while
                 // the password prompt was up, read the one from before, whatever time the
                 // new one says it was saved.
-                connectedAt[OverrideKey(display: display)] = nil
+                connections.forgetConnection(of: OverrideKey(display: display))
             }
             return true
         } catch ResoluteError.cancelled {

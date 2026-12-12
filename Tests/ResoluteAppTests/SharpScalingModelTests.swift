@@ -685,6 +685,36 @@ struct FailingRunner: CommandRunning {
         #expect(sharp.banner(for: back)?.text.title == "macOS added none of the 5 sizes")
     }
 
+    /// macOS added none of the sizes after the reconnect. The page says so, and says the
+    /// same after a relaunch, though only the launch before saw the display connect.
+    @Test func saysAfterARelaunchTooThatMacOSSkippedEverySize() throws {
+        sharp.connections = SharpScalingConnectionLog(defaults: scratch.defaults)
+        try stageSetup()
+        reconnect(offering: [])
+        let back = try asus()
+        #expect(sharp.banner(for: back)?.text.title == "macOS added none of the 5 sizes")
+
+        let relaunched = Self.makeModel(service: service, preferences: preferences, errors: errors, root: root)
+        relaunched.sharpScaling.connections = SharpScalingConnectionLog(defaults: scratch.defaults)
+        relaunched.sharpScaling.reload()
+        let display = try #require(relaunched.displays.first { $0.id == Self.asus.id })
+        let banner = try #require(relaunched.sharpScaling.banner(for: display))
+        #expect(banner.text.title == "macOS added none of the 5 sizes")
+        #expect(banner.action == .remove)
+    }
+
+    @Test func remembersWhenADisplayLastConnected() {
+        let key = OverrideKey(display: Self.asus)
+        let seen = Date(timeIntervalSince1970: 1_790_000_000.25)
+        let log = SharpScalingConnectionLog(defaults: scratch.defaults)
+        #expect(log.lastConnection(of: key) == nil)
+        log.noteConnection(of: key, at: seen)
+        #expect(SharpScalingConnectionLog(defaults: scratch.defaults).lastConnection(of: key) == seen)
+        // A new file has not been read by a display that connected before it.
+        log.forgetConnection(of: key)
+        #expect(SharpScalingConnectionLog(defaults: scratch.defaults).lastConnection(of: key) == nil)
+    }
+
     // MARK: - Changes made outside the app
 
     /// A writer as `resolute scaling` uses one, on the same override files.

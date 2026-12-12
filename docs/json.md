@@ -210,12 +210,17 @@ Sizes are written `WIDTHxHEIGHT` in points, as `resolute set` takes them.
 | Key | Type | Meaning |
 |---|---|---|
 | `display` | string | The display's name. |
-| `scaling` | string | `off`, `waiting` (saved, waiting for the display to reconnect), `on` or `partial` (macOS skipped some sizes). |
+| `scaling` | string | `off`, `waiting` (saved, and macOS doesn't offer every size yet), `on` or `partial` (macOS skipped some sizes). |
 | `saved` | number | How many sharp sizes the override holds. |
 | `available` | number | How many of them macOS offers now. |
 | `skipped` | array of strings | The sizes macOS left out after reading the file. |
 | `current` | string or null | The display's size now. |
 | `hidpi` | boolean or null | Whether the size in use is drawn at 2×. |
+
+macOS reads the override file when the display connects, which the command can't see. Saved
+sizes that macOS doesn't offer are `waiting` until it offers one it didn't offer when they were
+saved, or the Mac has restarted since; after that they are `skipped` and the state is `partial`.
+The Resolute app sees the display reconnect, so its page can say so sooner.
 
 ## `resolute doctor --json`
 
