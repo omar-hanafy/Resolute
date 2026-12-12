@@ -61,8 +61,12 @@ extension AppModel {
         guard let awaited = trialsAwaitingRestore.removeValue(forKey: restore.displayID) else { return }
         let outcome: HistoryEntry.Outcome
         switch ending {
-        case .displayIsBack, .replaced:
+        case .displayIsBack:
             outcome = .reverted(.displayWentDark)
+        case .replaced:
+            // The previous mode never came back: the display took the mode chosen next, and
+            // that switch's own entry starts from the mode on trial.
+            outcome = .reverted(.displayChanged)
         case .stopped:
             outcome = .failed(message: "You stopped waiting, so the previous mode was not put back.")
         case .gaveUp(let reason):

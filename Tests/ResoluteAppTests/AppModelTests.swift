@@ -491,6 +491,50 @@ final class ObservedChange: @unchecked Sendable {
         #expect(model.historyEntries.map(\.outcome) == [.reverted(.displayWentDark), .reverted(.displayWentDark)])
     }
 
+    /// A display back from the dark that still refuses its previous mode takes the mode chosen
+    /// next. The previous mode never came back, so History does not say the trial's display
+    /// got it back: it says the display changed during the trial, and the new switch starts
+    /// from the mode on trial.
+    @Test func recordsATrialWhoseRevertANewChoiceReplaced() throws {
+        let displays = ReconnectingDisplays()
+        let answers = TrialAnswers()
+        answers.whileAsking = { displays.goAway(2) }
+        let model = Self.makeModel(service: displays, preferences: preferences, answers: answers, overridesRoot: overridesRoot)
+        model.apply(modeID: 90, to: 2, needsConfirmation: true)
+        displays.refused = [1]
+        displays.comeBack(2)
+        model.displaysDidChange()
+        #expect(model.historyEntries.isEmpty)
+
+        model.apply(modeID: 3, to: 2, needsConfirmation: false)
+        #expect(displays.changes.map(\.modeID) == [90, 3])
+        #expect(model.pendingRestores.isEmpty && model.trialsAwaitingRestore.isEmpty)
+        #expect(model.historyEntries.map(\.outcome) == [.applied, .reverted(.displayChanged)])
+        guard case .mode(let change)? = model.historyEntries.first?.change else { Issue.record("not a mode change"); return }
+        #expect(change.from?.modeID == 90 && change.to.modeID == 3)
+    }
+
+    /// The same when a preset switches the display.
+    @Test func recordsATrialWhoseRevertAPresetReplaced() throws {
+        let displays = ReconnectingDisplays()
+        let answers = TrialAnswers()
+        answers.whileAsking = { displays.goAway(2) }
+        let model = Self.makeModel(service: displays, preferences: preferences, answers: answers, overridesRoot: overridesRoot)
+        model.apply(modeID: 90, to: 2, needsConfirmation: true)
+        displays.refused = [1]
+        displays.comeBack(2)
+        model.displaysDidChange()
+        let monitor = try #require(model.displays.first { $0.id == 2 })
+        let preset = try model.updatePresets { library in
+            try library.add(Preset(name: "Desk", displays: [DisplaySetting(display: monitor, mode: ReconnectingDisplays.mode(3))]))
+        }
+
+        model.applyPreset(preset)
+        #expect(displays.changes.map(\.modeID) == [90, 3])
+        #expect(model.pendingRestores.isEmpty && model.trialsAwaitingRestore.isEmpty)
+        #expect(model.historyEntries.map(\.outcome) == [.applied, .reverted(.displayChanged)])
+    }
+
     /// An Undo that tries a hidden mode, whose display goes dark during the countdown, is in
     /// History once the display is back, as any such trial is.
     @Test func recordsAnUndoTrialWhoseDisplayWentDark() throws {
