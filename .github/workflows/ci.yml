@@ -60,7 +60,11 @@ jobs:
         run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
       - run: swift --version
       - run: swift build
-      - run: swift test
+      # The script tests run shell scripts and wait for each, which holds one of the three
+      # threads a hosted runner gives Swift's tests for as long as they take. They run by
+      # themselves, so the other tests, which wait for one another, keep all three.
+      - run: swift test --skip ScriptTests
+      - run: swift test --filter ScriptTests
       - run: Scripts/build-app.sh
       # From here on the built app itself is checked; Scripts/ci-checks.sh says what each
       # check expects.

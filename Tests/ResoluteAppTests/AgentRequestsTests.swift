@@ -637,9 +637,11 @@ final class FakeTrialScreen {
         requests.appSwitchingChanged()
         // Free: a command asks, and while its dialog is up the next one is kept away.
         let request = request
-        let progress = Task.detached { () -> PendingAnswer.Progress in
-            guard let pending = try? client.greet().greeting?.ask(request) else { return .failed(.closedWithoutAnswer) }
-            return pending.waitForAnswer(until: .now + .seconds(30))
+        let progress = Task {
+            await onOwnThread { () -> PendingAnswer.Progress in
+                guard let pending = try? client.greet().greeting?.ask(request) else { return .failed(.closedWithoutAnswer) }
+                return pending.waitForAnswer(until: .now + .seconds(30))
+            }
         }
         let dialog = try await screen.dialog()
         #expect(await onOwnThread { client.checkApp() } == .busy(AgentChannel.Busy.asking))
@@ -661,21 +663,23 @@ final class FakeTrialScreen {
         let client = AgentChannelClient(socket: socket)
         let request = request
         let step = Step()
-        let whenGone = Task.detached { () -> AgentChannelClient.AppStatus in
-            let greeting = client.greet().greeting
-            let pending = try? greeting?.ask(request)
-            step.wait(for: 1)
-            // Killed: its connection closes without a word.
-            pending?.close()
-            greeting?.close()
-            var status = client.checkApp()
-            // The close is read on the server's queue; until then the question is up.
-            let deadline = ContinuousClock.now + .seconds(30)
-            while status == .busy(AgentChannel.Busy.asking), ContinuousClock.now < deadline {
-                usleep(2_000)
-                status = client.checkApp()
+        let whenGone = Task {
+            await onOwnThread { () -> AgentChannelClient.AppStatus in
+                let greeting = client.greet().greeting
+                let pending = try? greeting?.ask(request)
+                step.wait(for: 1)
+                // Killed: its connection closes without a word.
+                pending?.close()
+                greeting?.close()
+                var status = client.checkApp()
+                // The close is read on the server's queue; until then the question is up.
+                let deadline = ContinuousClock.now + .seconds(30)
+                while status == .busy(AgentChannel.Busy.asking), ContinuousClock.now < deadline {
+                    usleep(2_000)
+                    status = client.checkApp()
+                }
+                return status
             }
-            return status
         }
         _ = try await screen.dialog()
         step.reach(1)
@@ -703,15 +707,17 @@ final class FakeTrialScreen {
         let client = AgentChannelClient(socket: socket)
         let request = request
         let step = Step()
-        let command = Task.detached { () -> PendingAnswer.Progress in
-            let greeting = client.greet().greeting
-            step.reach(1)
-            step.wait(for: 2)
-            let answer = (try? greeting?.ask(request))?.waitForAnswer(until: .now + .seconds(30)) ?? .failed(.closedWithoutAnswer)
-            step.reach(3)
-            step.wait(for: 4)
-            greeting?.close()
-            return answer
+        let command = Task {
+            await onOwnThread { () -> PendingAnswer.Progress in
+                let greeting = client.greet().greeting
+                step.reach(1)
+                step.wait(for: 2)
+                let answer = (try? greeting?.ask(request))?.waitForAnswer(until: .now + .seconds(30)) ?? .failed(.closedWithoutAnswer)
+                step.reach(3)
+                step.wait(for: 4)
+                greeting?.close()
+                return answer
+            }
         }
         await step.reached(1)
         // Switching: nothing is asked yet.
@@ -782,13 +788,15 @@ final class FakeTrialScreen {
         }
         #expect(ready.trialSeconds == 30)
         let request = request
-        let progress = Task.detached { () -> PendingAnswer.Progress in
-            do {
-                return try client.ask(request).waitForAnswer(until: .now + .seconds(10))
-            } catch let error as AgentChannelError {
-                return .failed(error)
-            } catch {
-                return .failed(.closedWithoutAnswer)
+        let progress = Task {
+            await onOwnThread { () -> PendingAnswer.Progress in
+                do {
+                    return try client.ask(request).waitForAnswer(until: .now + .seconds(10))
+                } catch let error as AgentChannelError {
+                    return .failed(error)
+                } catch {
+                    return .failed(.closedWithoutAnswer)
+                }
             }
         }
         try await screen.dialog().keep()
@@ -796,7 +804,6 @@ final class FakeTrialScreen {
     }
 }
 
-/// Runs blocking socket work off the main actor.
 /// The fake displays, except that a mode in `ignored` never takes: the display goes on
 /// showing the mode it had, as one that reports a switch late, or not at all, does.
 final class IgnoringDisplays: DisplayControlling, @unchecked Sendable {
@@ -862,6 +869,10 @@ private func holdTheMainActor(until done: () -> Bool) {
     }
 }
 
+/// Runs blocking work, such as a command's side of the socket, on a thread of its own: not on
+/// the main actor, and not on a thread of Swift's pool either. A hosted runner's pool has
+/// three threads, and a few tests blocking them at once leave none for the app's side, which
+/// they wait for.
 private func onOwnThread<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
     await withCheckedContinuation { continuation in
         DispatchQueue.global().async { continuation.resume(returning: work()) }
