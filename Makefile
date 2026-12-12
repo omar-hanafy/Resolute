@@ -1,4 +1,4 @@
-.PHONY: build test lint live-test app release install uninstall icon assets gallery clean
+.PHONY: build test lint live-test app package release install uninstall icon assets gallery clean
 
 build:
 	swift build
@@ -17,6 +17,13 @@ live-test:
 app:
 	Scripts/build-app.sh
 
+# Packages an ad hoc build as a ZIP and a disk image, to check the packaging, as CI does.
+package:
+	DRY_RUN=1 Scripts/release.sh
+
+# Cuts a release from a full clone with everything committed and pushed, and prints the
+# command that publishes it as a draft. Scripts/release.sh lists the ways to sign and
+# notarize, such as XCODE_TEAM=<team id> make release.
 release:
 	Scripts/release.sh
 

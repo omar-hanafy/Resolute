@@ -1272,4 +1272,21 @@ import Testing
         #expect(result.output.contains("has no link to /Applications in it."), "\(result.output)")
         #expect(result.output.hasSuffix("rc=1\n"), "\(result.output)")
     }
+
+    // MARK: - ci-checks.sh
+
+    /// The two checks that write to /Library as root, or start and quit the app, are for a
+    /// machine that is thrown away afterwards. Anywhere else they stop before doing anything.
+    @Test(arguments: ["overrides", "launch"]) func aCheckThatChangesTheMacRunsOnlyOnAHostedRunner(check: String) throws {
+        let script = Self.scriptsDir.appending(path: "ci-checks.sh").path
+        let result = try Self.run("/usr/bin/env", ["-u", "GITHUB_ACTIONS", "-u", "RESOLUTE_CI_ROOT", "/bin/bash", script, check])
+        #expect(result.status == 1)
+        #expect(result.output.contains("so it runs only on a GitHub-hosted runner."), "\(result.output)")
+    }
+
+    @Test func aCheckItDoesNotKnowIsAUsageError() throws {
+        let result = try Self.run("/bin/bash", [Self.scriptsDir.appending(path: "ci-checks.sh").path, "everything"])
+        #expect(result.status == 64)
+        #expect(result.output.contains("usage: Scripts/ci-checks.sh"), "\(result.output)")
+    }
 }
