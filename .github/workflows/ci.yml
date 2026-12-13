@@ -60,14 +60,11 @@ jobs:
         run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
       - run: swift --version
       - run: swift build
-      # The script tests run shell scripts and wait for each, which holds one of the three
-      # threads a hosted runner gives Swift's tests for as long as they take. They run by
-      # themselves, so the other tests, which wait for one another, keep all three.
-      - run: swift test --skip ScriptTests --skip ResoluteAppTests
-      # The app's tests share the main actor. Started all at once on three threads, the last
-      # of them waited more than 40 seconds for a turn, longer than the tests that wait for
-      # a dialog or an answer allow. One at a time, none waits for another.
-      - run: swift test --filter ResoluteAppTests --no-parallel
+      # One test at a time. Started all at once on a hosted runner's three threads, the tests
+      # took four times as long as on a Mac at hand, and those that wait for a dialog, an
+      # answer or a trial's end ran out of time, a different one in each run. The script
+      # tests run shell scripts and are a step of their own.
+      - run: swift test --skip ScriptTests --no-parallel
       - run: swift test --filter ScriptTests
       - run: Scripts/build-app.sh
       # From here on the built app itself is checked; Scripts/ci-checks.sh says what each
