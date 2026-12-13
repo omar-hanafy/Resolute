@@ -851,6 +851,44 @@ import Testing
         #expect(none == "hdiutil\n")
     }
 
+    /// On a hosted macOS 15 runner hdiutil refused to open the image it had just made
+    /// ("Resource temporarily unavailable") and the release stopped. A refusal is tried again.
+    @Test func opensADiskImageThatIsBusyAtFirst() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func attach(refusals: Int) throws -> (status: Int32, tries: String) {
+            let tools = folder.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            let count = tools.appending(path: "count")
+            let scripts = [
+                "diskutil": "#!/bin/bash\nexit 1\n",
+                "sleep": "#!/bin/bash\nexit 0\n",
+                "hdiutil": """
+                    #!/bin/bash
+                    echo try >> \(Self.shellQuote(count.path))
+                    [ "$(wc -l < \(Self.shellQuote(count.path)))" -gt \(refusals) ] && exit 0
+                    echo 'hdiutil: attach failed - Resource temporarily unavailable' >&2
+                    exit 1
+
+                    """,
+            ]
+            for (name, script) in scripts {
+                let tool = tools.appending(path: name)
+                try script.write(to: tool, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+            }
+            let command = "PATH=\(Self.shellQuote(tools.path)):\"$PATH\"; attach_disk_image image.dmg mount 2>/dev/null"
+            let status = try Self.runLibrary(command, in: folder).status
+            return (status, try String(contentsOf: count, encoding: .utf8))
+        }
+        let busyTwice = try attach(refusals: 2)
+        #expect(busyTwice.status == 0)
+        #expect(busyTwice.tries == "try\ntry\ntry\n")
+        let neverOpens = try attach(refusals: 99)
+        #expect(neverOpens.status != 0)
+        #expect(neverOpens.tries == String(repeating: "try\n", count: 5))
+    }
+
     // MARK: - What a release asks of its checkout
 
     private static func temporaryFolder() throws -> URL {

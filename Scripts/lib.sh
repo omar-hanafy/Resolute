@@ -295,14 +295,25 @@ create_disk_image() {
 # Opens the disk image $1 the way a person's Mac will, read-only and out of the Finder's
 # sight, and fails, saying why on stderr, unless it holds a sealed Resolute.app and the link
 # to Applications to drag it onto.
+# Opens the disk image at $1 read-only at the folder $2. An image made a moment ago may still
+# be busy ("Resource temporarily unavailable"), so a refusal is tried again a few times.
+attach_disk_image() {
+  local image="$1" mount="$2" attempt
+  for attempt in 1 2 3 4 5; do
+    if has_diskutil_image; then
+      diskutil image attach --readOnly --nobrowse --mountPoint "$mount" "$image" >/dev/null && return 0
+    else
+      hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$image" >/dev/null && return 0
+    fi
+    (( attempt == 5 )) || sleep 2
+  done
+  return 1
+}
+
 verify_disk_image() {
   local image="$1" mount status=0
   mount="$(mktemp -d "${TMPDIR:-/tmp}/resolute-image.XXXXXX")"
-  if has_diskutil_image; then
-    diskutil image attach --readOnly --nobrowse --mountPoint "$mount" "$image" >/dev/null || status=$?
-  else
-    hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$image" >/dev/null || status=$?
-  fi
+  attach_disk_image "$image" "$mount" || status=$?
   if (( status != 0 )); then
     echo "$image could not be opened." >&2
     rmdir "$mount" 2>/dev/null || true
