@@ -377,7 +377,8 @@ import Testing
             return [whileEnding, isHeld ? .busy("held") : .notRunning, after]
         }
         #expect(seen == [.busy(AgentChannel.Busy.finishing), .busy("held"), ready])
-        #expect(!server.isHeldByCommand)
+        // The last check's own connection is the server's until it has seen it close.
+        #expect(await eventually { !server.isHeldByCommand })
     }
 
     /// So it is after a command dismissed its request, on Ctrl-C or when its wait ran out:
