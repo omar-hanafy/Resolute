@@ -98,7 +98,15 @@ final class SupportFolder {
     /// with more than one link: writing to it would change a file elsewhere too.
     func openFile(_ name: String, flags: Int32, mode: mode_t = 0o644) throws -> Int32 {
         let filePath = path + "/" + name
-        let file = openat(descriptor, name, flags | O_NOFOLLOW | O_CLOEXEC, mode)
+        var file = openat(descriptor, name, flags | O_NOFOLLOW | O_CLOEXEC, mode)
+        // On macOS 15, when several writers create the same file at once, one of them is
+        // told there is no such file, though it asked to create it. Asked again, it opens
+        // the file the other one made.
+        var retries = 0
+        while file < 0, errno == ENOENT, flags & O_CREAT != 0, retries < 8 {
+            retries += 1
+            file = openat(descriptor, name, flags | O_NOFOLLOW | O_CLOEXEC, mode)
+        }
         guard file >= 0 else {
             let code = errno
             if code == ENOENT { throw HistoryError.missing(path: filePath) }
