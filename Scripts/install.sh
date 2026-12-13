@@ -4,11 +4,12 @@
 set -euo pipefail
 # shellcheck source=Scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
-cd "$(dirname "$0")/.."
 
-APP_DIR="${RESOLUTE_APP_DIR:-/Applications}"
-BIN_DIR="${RESOLUTE_BIN_DIR:-/usr/local/bin}"
+# Read before moving into the repository: a relative folder counts from where the person is.
+APP_DIR="$(absolute_dir "${RESOLUTE_APP_DIR:-/Applications}")"
+BIN_DIR="$(absolute_dir "${RESOLUTE_BIN_DIR:-/usr/local/bin}")"
 BUNDLE_ID="${RESOLUTE_BUNDLE_ID:-com.omarhanafy.Resolute}"
+cd "$(dirname "$0")/.."
 
 [[ -d dist/Resolute.app ]] || Scripts/build-app.sh
 
@@ -47,7 +48,9 @@ echo "Installed $APP_DIR/Resolute.app"
 
 CLI="$APP_DIR/Resolute.app/Contents/Helpers/resolute"
 if [[ -d "$BIN_DIR" && -w "$BIN_DIR" ]]; then
-  if [[ -L "$BIN_DIR/resolute" && "$(readlink "$BIN_DIR/resolute")" == "$CLI" ]] || [[ ! -e "$BIN_DIR/resolute" && ! -L "$BIN_DIR/resolute" ]]; then
+  # A link from an earlier install may spell the same place with a doubled slash.
+  if [[ -L "$BIN_DIR/resolute" && "$(absolute_dir "$(readlink "$BIN_DIR/resolute")" "$BIN_DIR")" == "$CLI" ]] \
+    || [[ ! -e "$BIN_DIR/resolute" && ! -L "$BIN_DIR/resolute" ]]; then
     ln -sfn "$CLI" "$BIN_DIR/resolute"
     echo "Linked $BIN_DIR/resolute"
   else

@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The SF Symbols the design uses (Figma's Foundations › Icon Sheet). Use these rather than
-/// symbol-name strings, so a typo can't draw nothing.
+/// symbol-name strings, so a typo can't draw nothing. Every one has to exist on the oldest
+/// macOS Resolute runs on, where a newer symbol draws nothing either.
 public enum Symbol: String, CaseIterable, Sendable {
     case display
     case display2 = "display.2"
@@ -26,7 +27,6 @@ public enum Symbol: String, CaseIterable, Sendable {
     case plus
     case minus
     case textformatSize = "textformat.size"
-    case rectangleExpandDiagonal = "rectangle.expand.diagonal"
     case exclamationmarkTriangle = "exclamationmark.triangle"
     case exclamationmarkTriangleFill = "exclamationmark.triangle.fill"
     case clock

@@ -170,6 +170,22 @@ enum UnixSocket {
         return .open
     }
 
+    /// Whether the other end has closed `descriptor`, as far as can be told without reading
+    /// anything it sent before.
+    static func isClosedByPeer(_ descriptor: Int32) -> Bool {
+        var byte: UInt8 = 0
+        while true {
+            let count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+            if count == 0 { return true }
+            if count > 0 { return false }
+            switch errno {
+            case EINTR: continue
+            case EAGAIN: return false
+            default: return true
+            }
+        }
+    }
+
     /// Waits until `descriptor` has something to read, or was closed, or `deadline` passes.
     static func waitUntilReadable(_ descriptor: Int32, until deadline: ContinuousClock.Instant) -> Bool {
         wait(for: Int16(POLLIN), on: descriptor, until: deadline)

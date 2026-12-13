@@ -96,6 +96,68 @@ final class FakeHotKeyRegistrar: HotKeyRegistering {
         #expect(Set(registrar.registered.values) == [.openPanel, one])
     }
 
+    /// The view that takes a recorder's keys holds the pause for as long as it records, and
+    /// its window closing ends that: the shortcuts used to stay paused until the window was
+    /// opened again and the recorder clicked away from.
+    @Test func resumesWhenARecordersWindowCloses() {
+        hotKeys.update([Assignment(shortcut: .openPanel, owner: .panel)])
+        let window = offscreenWindow()
+        let catcher = KeyCatcherView(recordingCenter: center)
+        window.contentView?.addSubview(catcher)
+        var resigns = 0
+        catcher.onResign = { resigns += 1 }
+        catcher.isActive = true
+        #expect(hotKeys.isPaused)
+        #expect(registrar.registered.isEmpty)
+        window.close()
+        #expect(!catcher.isActive)
+        #expect(resigns == 1)
+        #expect(!hotKeys.isPaused)
+        #expect(Set(registrar.registered.values) == [.openPanel])
+    }
+
+    /// Another window, the panel, an alert or another app took the keyboard.
+    @Test func resumesWhenARecordersWindowLosesTheKeyboard() {
+        hotKeys.update([Assignment(shortcut: .openPanel, owner: .panel)])
+        let window = offscreenWindow()
+        let catcher = KeyCatcherView(recordingCenter: center)
+        window.contentView?.addSubview(catcher)
+        catcher.isActive = true
+        #expect(hotKeys.isPaused)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(!catcher.isActive)
+        #expect(!hotKeys.isPaused)
+        #expect(Set(registrar.registered.values) == [.openPanel])
+    }
+
+    @Test func staysPausedUntilEveryRecorderHasStopped() {
+        hotKeys.update([Assignment(shortcut: .openPanel, owner: .panel)])
+        let first = KeyCatcherView(recordingCenter: center)
+        let second = KeyCatcherView(recordingCenter: center)
+        first.isActive = true
+        second.isActive = true
+        first.isActive = false
+        #expect(hotKeys.isPaused)
+        second.isActive = false
+        #expect(!hotKeys.isPaused)
+        // Stopping again changes nothing.
+        second.isActive = false
+        #expect(!hotKeys.isPaused)
+        #expect(Set(registrar.registered.values) == [.openPanel])
+    }
+
+    /// A recorder released while it records, as when the window that holds it goes away.
+    @Test func resumesWhenARecorderGoesAwayWhileItRecords() {
+        hotKeys.update([Assignment(shortcut: .openPanel, owner: .panel)])
+        autoreleasepool {
+            let catcher = KeyCatcherView(recordingCenter: center)
+            catcher.isActive = true
+            #expect(hotKeys.isPaused)
+        }
+        #expect(!hotKeys.isPaused)
+        #expect(Set(registrar.registered.values) == [.openPanel])
+    }
+
     @Test func saysWhenMacOSRefusesAShortcutSomeoneJustChose() {
         var told: [[Assignment]] = []
         hotKeys.onRefused = { told.append($0) }

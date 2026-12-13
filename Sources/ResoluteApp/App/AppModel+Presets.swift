@@ -21,14 +21,41 @@ extension AppModel {
         return try presetStore.update(change)
     }
 
-    /// New Preset from Current Setup: every display's mode now, and mirroring.
+    /// Saves every display's mode now, and mirroring, as a preset named `name`, or with a
+    /// number after it when the name is taken.
     @discardableResult
     func saveCurrentSetupAsPreset(named name: String = "New Preset") throws -> Preset {
+        try saveCurrentSetup(named: name).preset
+    }
+
+    /// New Preset from Current Setup, as the panel and the Presets page offer it: saves the
+    /// setup as "New Preset" (or "New Preset 2", …). A display the preset could not take in,
+    /// such as one in a hidden mode, is named in an alert, as `resolute preset save` warns:
+    /// applying the preset leaves that display alone. Returns the preset, or nil when there
+    /// was nothing to save or the file could not be written, which an alert says.
+    @discardableResult
+    func newPresetFromCurrentSetup() -> Preset? {
+        do {
+            let saved = try saveCurrentSetup(named: "New Preset")
+            if !saved.leftOut.isEmpty {
+                let missing = saved.leftOut.count == 1 ? saved.leftOut[0].displayName : "\(saved.leftOut.count) displays"
+                showError(PresetLeftOutDisplays(leftOut: saved.leftOut), "“\(saved.preset.name)” was saved without \(missing)")
+            }
+            return saved.preset
+        } catch {
+            showError(error, "The preset could not be saved")
+            return nil
+        }
+    }
+
+    /// Saves the current setup as a preset and says which displays it left out, and why.
+    private func saveCurrentSetup(named name: String) throws -> (preset: Preset, leftOut: [PresetCapture.LeftOut]) {
         refresh()
         let capture = PresetCapture(displays: displays)
-        return try updatePresets { library in
+        let preset = try updatePresets { library in
             try library.save(capture, named: library.availableName(name), replacing: false).preset
         }
+        return (preset, capture.leftOut)
     }
 
     /// Applies `preset`, asked for from `source`: mirroring first, then each display, with
@@ -91,4 +118,11 @@ struct PresetNotApplied: LocalizedError {
     var details: [String]
 
     var errorDescription: String? { details.joined(separator: "\n") }
+}
+
+/// The displays a preset saved from the current setup left out, and why, a line for each.
+struct PresetLeftOutDisplays: LocalizedError {
+    var leftOut: [PresetCapture.LeftOut]
+
+    var errorDescription: String? { leftOut.map(\.message).joined(separator: "\n") }
 }

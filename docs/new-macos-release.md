@@ -1,6 +1,6 @@
 # Checking a new macOS release
 
-Resolute depends on two things macOS does not document: the layout of the private SkyLight mode records, and the format of display override files. Run these checks on each new major macOS release, betas included, on as many Macs and displays as you can.
+Resolute depends on three things macOS does not document: the layout of the private SkyLight mode records, the format of display override files, and the IORegistry keys that say how large an image a Mac can draw for an external display, which Sharp Scaling plans by. Run these checks on each new major macOS release, betas included, on as many Macs and displays as you can.
 
 ## 1. Mode records
 
@@ -16,8 +16,22 @@ Resolute depends on two things macOS does not document: the layout of the privat
 
 `swift test` also runs `ShippedOverrideTests`. It reads every override file macOS ships and checks that Resolute writes each one back unchanged. A failure names the file, which means a new kind of entry or key. Inspect it with `plutil -p <file>`.
 
-## 3. By hand
+## 3. Sharp Scaling's drawing limit
 
-Work through [TESTING.md](../TESTING.md), at least the Menu and Custom resolutions sections.
+On an Apple silicon Mac with a standard 1080p or 1440p monitor connected, run `resolute scaling plan -d <monitor>`. Its first line should end with "this Mac draws up to N px wide on it".
+
+- If it ends with "this Mac doesn’t say how wide it can draw on it", the keys changed. Look for `IOMFBMaxSrcPixels` in `ioreg -l -w0` and update `DrawingLimit`.
+- Until then, Resolute plans every size and names the ones macOS skipped once the display has reconnected, which is safe.
+
+## 4. A new Xcode
+
+1. Run `make app`. `Scripts/build-app.sh` fails when it could not write `Metadata.appintents`, which Shortcuts and Spotlight find Resolute's actions by. [The integrations notes](../Sources/ResoluteApp/Integrations/README.md) say how the script chooses the processor's options.
+2. Guard API that only the new SDK has with `#if compiler`, as the [platform notes](design/2026-10-28-ui-redesign.md#platform-notes) describe. CI keeps Xcode 16.0, so the package must still build with Swift 6.0.
+3. Add the new Xcode to the matrix in `.github/workflows/ci.yml`, and its runner label to `.github/actionlint.yaml` when actionlint doesn't know it yet.
+4. Run `make gallery` and look at the panel, the window and the dialogs in Light and Dark: materials and the menu bar change between releases.
+
+## 5. By hand
+
+Work through [TESTING.md](../TESTING.md), at least the sections on the panel and the menu bar icon, hidden modes and custom resolutions.
 
 Commit the new captures, and note the release in CHANGELOG.md.

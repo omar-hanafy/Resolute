@@ -133,9 +133,10 @@ final class AppModel {
 
     // MARK: - Reading
 
-    /// Reads the displays, the override files, Launch at Login, the presets and History
-    /// again. Called when the panel or the window opens, so they never show a stale mode;
-    /// values that did not change are left alone, so nothing observing them redraws.
+    /// Reads the displays, the override files with Sharp Scaling's state, Launch at Login,
+    /// the presets and History again. Called when the panel or the window opens, so they
+    /// never show a stale mode; values that did not change are left alone, so nothing
+    /// observing them redraws.
     func refresh() {
         let fresh = Self.ordered(service.displays())
         for display in fresh {
@@ -156,6 +157,8 @@ final class AppModel {
         if state != launchAtLogin { launchAtLogin = state }
         reloadPresets()
         reloadHistory()
+        // `resolute scaling` and the window's editors write the override files too.
+        sharpScaling.reload(fresh)
     }
 
     /// Reads the presets file again; the command line changes it too. A file that can't be
@@ -306,14 +309,14 @@ final class AppModel {
             refresh()
             return
         }
-        guard let before = current, let mode = before.modes.first(where: { $0.modeID == modeID }) else {
+        guard var before = current, let mode = before.modes.first(where: { $0.modeID == modeID }) else {
             modeChanges.apply(modeID: modeID, to: displayID, needsConfirmation: needsConfirmation)
             refresh()
             return
         }
         // A hidden mode is tried whatever the menu said.
         let needsConfirmation = needsConfirmation || mode.origin == .hidden
-        if let result = switchMode(of: before, to: mode, needsConfirmation: needsConfirmation) {
+        if let result = switchMode(of: &before, to: mode, needsConfirmation: needsConfirmation) {
             record(result, switching: before, to: mode, from: source)
         }
         refresh()
@@ -329,14 +332,14 @@ final class AppModel {
     ) throws -> ModeSwitcher.Outcome? {
         let title = "The display mode could not be changed"
         // As it is now, before the switch, which is how History records a change.
-        guard let before = service.displays().first(where: { $0.id == displayID }) else {
+        guard var before = service.displays().first(where: { $0.id == displayID }) else {
             refresh()
             throw ChangeFailure(title: title, reason: ResoluteError.displayNotFound("id:\(displayID)"))
         }
         guard let mode = before.modes.first(where: { $0.modeID == modeID }), mode.origin != .hidden else {
             throw ChangeFailure(title: title, reason: ResoluteError.modeNotFound("mode \(modeID)", suggestions: []))
         }
-        guard let result = switchMode(of: before, to: mode, needsConfirmation: false, reportsFailure: false) else {
+        guard let result = switchMode(of: &before, to: mode, needsConfirmation: false, reportsFailure: false) else {
             return nil
         }
         record(result, switching: before, to: mode, from: source)
@@ -353,14 +356,28 @@ final class AppModel {
     /// question first, and says on the display how a trial ended. Returns how the switch
     /// ended, or nil when it was not tried because a countdown was up. A failure shows an
     /// alert unless `reportsFailure` is false.
+    ///
+    /// `display` is the display as it was just before the switch, which is what the question
+    /// and History say the switch started from. A revert that still waited for the display
+    /// goes first, so `display` is then read again: the switch starts from the mode that
+    /// revert put back, not from the one the caller saw.
     func switchMode(
-        of display: Display, to mode: DisplayMode, needsConfirmation: Bool, reportsFailure: Bool = true
+        of display: inout Display, to mode: DisplayMode, needsConfirmation: Bool, reportsFailure: Bool = true
     ) -> Result<ModeSwitcher.Outcome, any Error>? {
         guard !isTrialHeldByAgentRequest(needsConfirmation) else { return nil }
         trial.subject = TrialPrompt.Subject(display: display, mode: mode)
         defer { trial.subject = nil }
+        let displayID = display.id
+        let identity = ModeSwitcher.DisplayIdentity(display)
         let result = modeChanges.apply(
-            modeID: mode.modeID, to: display.id, needsConfirmation: needsConfirmation, reportsFailure: reportsFailure
+            modeID: mode.modeID, to: displayID, needsConfirmation: needsConfirmation, reportsFailure: reportsFailure,
+            afterWaitingRevert: {
+                guard let current = service.displays().first(where: { $0.id == displayID }),
+                      ModeSwitcher.DisplayIdentity(current) == identity
+                else { return }
+                display = current
+                trial.subject = TrialPrompt.Subject(display: current, mode: mode)
+            }
         )
         if needsConfirmation, case .success(let outcome)? = result, let question = trial.lastQuestion, question.displayID == display.id {
             switch outcome {
@@ -374,10 +391,12 @@ final class AppModel {
 
     /// Switches `displayID` to `rate` at its current resolution, through the mode
     /// `ModeCatalog.refreshOptions` picks for that rate, among listed modes only unless
-    /// `includeHidden`. Nothing happens when the display does not offer the rate there or
-    /// already uses it.
+    /// `includeHidden`. Whoever lists the rates passes what it listed them with, so the mode
+    /// chosen is the one offered: among all modes a hidden one can be the pick for a rate a
+    /// listed mode has too, and it would be tried first. Nothing happens when the display
+    /// does not offer the rate there or already uses it.
     func setRefreshRate(
-        _ rate: Double, on displayID: CGDirectDisplayID, from source: HistoryEntry.Source = .panel, includeHidden: Bool = true
+        _ rate: Double, on displayID: CGDirectDisplayID, from source: HistoryEntry.Source = .panel, includeHidden: Bool = false
     ) {
         guard let display = displays.first(where: { $0.id == displayID }),
               let option = Self.refreshOption(rate, of: display, includeHidden: includeHidden),
@@ -394,9 +413,10 @@ final class AppModel {
             .first { RefreshRate.key($0.refreshRate) == RefreshRate.key(rate) }
     }
 
-    /// Whether a trial must wait because `resolute` is asking the person about one already.
+    /// Whether a trial must wait because `resolute` has one of its own under way: asking the
+    /// person, about to, or still putting the previous mode back.
     private func isTrialHeldByAgentRequest(_ needsConfirmation: Bool) -> Bool {
-        guard needsConfirmation, agentRequests?.isAsking == true else { return false }
+        guard needsConfirmation, agentRequests?.isCommandOnTrial == true else { return false }
         ResoluteLog.modes.notice("Ignored a hidden mode chosen while a request from resolute was being answered")
         return true
     }

@@ -42,18 +42,20 @@ final class SharpScalingModel {
     @ObservationIgnored var isEditorWriting: @MainActor () -> Bool = { false }
     /// Set while the switch to sharp sizes waits for a switch under way to end.
     @ObservationIgnored private var isSwitchWaiting = false
+    /// Set while it waits for the answer to a request from `resolute`.
+    @ObservationIgnored private var isSwitchWaitingForAnswer = false
     @ObservationIgnored let store: OverrideStore
     /// When this Mac started: every display has read its override file since.
     @ObservationIgnored var systemStart: Date? = SharpScalingStatus.systemStart()
     @ObservationIgnored var now: () -> Date = { Date() }
     @ObservationIgnored let switchLog: SharpScalingSwitchLog
+    /// When each display last connected while Resolute watched, also before this launch.
+    @ObservationIgnored var connections: SharpScalingConnectionLog
     @ObservationIgnored private let preferences: Preferences
     @ObservationIgnored private let showError: @MainActor (any Error, String) -> Void
     @ObservationIgnored private var limit: DrawingLimit?
     /// The displays connected at the last change, by override file; nil before the first.
     @ObservationIgnored private var connected: Set<OverrideKey>?
-    /// When each display last connected while Resolute was running.
-    @ObservationIgnored private var connectedAt: [OverrideKey: Date] = [:]
     /// Each display's state at the last read, kept while it is away, so its page can say
     /// when it became ready.
     @ObservationIgnored private var lastStages: [OverrideKey: SharpScalingStatus.State?] = [:]
@@ -67,6 +69,7 @@ final class SharpScalingModel {
             ? .privileged
             : OverrideInstaller(locations: environment.overrides.locations, runner: ShellCommandRunner())
         switchLog = SharpScalingSwitchLog(defaults: isLive ? .standard : nil)
+        connections = SharpScalingConnectionLog(defaults: isLive ? .standard : nil)
     }
 
     /// The largest drawing this Mac makes for an external display, read once.
@@ -87,17 +90,19 @@ final class SharpScalingModel {
         let keys = Set(displays.map { OverrideKey(display: $0) })
         if let connected {
             let date = now()
-            for key in keys.subtracting(connected) { connectedAt[key] = date }
+            for key in keys.subtracting(connected) { connections.noteConnection(of: key, at: date) }
         }
         connected = keys
-        for (key, removed) in removedAwaitingReconnect where (connectedAt[key] ?? .distantPast) >= removed {
+        for (key, removed) in removedAwaitingReconnect where (connections.lastConnection(of: key) ?? .distantPast) >= removed {
             removedAwaitingReconnect[key] = nil
         }
         reload(displays)
         switchToSharpSizes(on: displays)
     }
 
-    /// Reads every display's override again; `displays` defaults to the app model's.
+    /// Reads every display's override again; `displays` defaults to the app model's. The app
+    /// model does when it reads the displays again, as the panel or the window opens: the
+    /// `resolute` command and the window's editors change the files too.
     func reload(_ displays: [Display]? = nil) {
         let displays = displays ?? app?.displays ?? []
         var fresh: [CGDirectDisplayID: DisplayState] = [:]
@@ -132,8 +137,8 @@ final class SharpScalingModel {
                 reconnectedSinceSave: record.map { hasReconnected(key, since: $0.saved) } ?? false,
                 systemStart: systemStart
             )
-            if let installed, record != nil, case .strip? = try? SharpScalingRemoval.plan(for: installed, in: store) {
-                state.restoresFileFromBefore = false
+            if let installed, record != nil, case .strip(_, let reason)? = try? SharpScalingRemoval.plan(for: installed, in: store) {
+                state.keepsRestOfFile = reason
             }
         } catch {
             state.readFailure = error.localizedDescription
@@ -141,9 +146,10 @@ final class SharpScalingModel {
         return state
     }
 
-    /// Whether `key`'s display connected after `date` while Resolute was running.
+    /// Whether Resolute saw `key`'s display connect after `date`, in this launch or an
+    /// earlier one.
     private func hasReconnected(_ key: OverrideKey, since date: Date) -> Bool {
-        connectedAt[key].map { $0 > date } ?? false
+        connections.lastConnection(of: key).map { $0 > date } ?? false
     }
 
     // MARK: - What the panel and the page show
@@ -263,7 +269,7 @@ final class SharpScalingModel {
     @discardableResult
     func turnOn(for display: Display, sizes: [SharpSize], switchTo: SharpSize?) async -> Bool {
         let written = await write(on: display, failureTitle: "Sharp Scaling could not be set up") { writer in
-            try await writer.turnOn(for: display, sizes: sizes, switchTo: switchTo)
+            try await writer.turnOn(for: display, sizes: sizes, switchTo: switchTo).hasChanges
         }
         if written {
             if setupRequest == display.id { setupRequest = nil }
@@ -283,7 +289,7 @@ final class SharpScalingModel {
         case .off?, .waiting?, nil: wasInUse = false
         }
         let removed = await write(on: display, failureTitle: "Sharp Scaling could not be removed") { writer in
-            _ = try await writer.turnOff(for: key)
+            try await writer.turnOff(for: key) != nil
         }
         if removed {
             if wasInUse { removedAwaitingReconnect[key] = now() }
@@ -301,7 +307,7 @@ final class SharpScalingModel {
         }
         let key = OverrideKey(display: display)
         let written = await write(on: display, failureTitle: "The skipped sizes could not be removed") { writer in
-            try await writer.turnOn(for: display, sizes: status.available, switchTo: record.switchTo)
+            try await writer.turnOn(for: display, sizes: status.available, keepingSwitchOf: record).hasChanges
         }
         guard written else { return false }
         reload()
@@ -336,11 +342,11 @@ final class SharpScalingModel {
 
     /// Runs one change through the writer, off the main thread, with `working` set; none
     /// while another change or a save in the window is being written, which is said, as the
-    /// window's editors say it. The password prompt's Cancel is no error; the file changing
-    /// under the change and another command holding the overrides are said in words the
-    /// person can act on.
+    /// window's editors say it. `change` returns whether it wrote the file. The password
+    /// prompt's Cancel is no error; the file changing under the change and another command
+    /// holding the overrides are said in words the person can act on.
     private func write(
-        on display: Display, failureTitle: String, _ change: @escaping @Sendable (SharpScalingWriter) async throws -> Void
+        on display: Display, failureTitle: String, _ change: @escaping @Sendable (SharpScalingWriter) async throws -> Bool
     ) async -> Bool {
         guard working == nil, !isEditorWriting() else {
             showError(Failure("Another override is being written. Try again once it has finished."), failureTitle)
@@ -350,7 +356,12 @@ final class SharpScalingModel {
         defer { working = nil }
         let writer = SharpScalingWriter(store: store, installer: installer)
         do {
-            try await change(writer)
+            if try await change(writer) {
+                // The file is there only now. A display that connected before, also while
+                // the password prompt was up, read the one from before, whatever time the
+                // new one says it was saved.
+                connections.forgetConnection(of: OverrideKey(display: display))
+            }
             return true
         } catch ResoluteError.cancelled {
             return false
@@ -375,7 +386,9 @@ final class SharpScalingModel {
 
     /// The switch setup asked for, made once per saved setup when the display offers the
     /// sizes: to the sharp version of the size it had, keeping its refresh rate. When macOS
-    /// skipped that size, the nearest one it offers.
+    /// skipped that size, the nearest one it offers. It goes to the display it was asked for,
+    /// while that display still uses the mode it used then (`SharpScalingSwitch`); once made,
+    /// or left because the person chose another mode since, it is over for that setup.
     private func switchToSharpSizes(on displays: [Display]) {
         guard let app else { return }
         // The coordinator turns switches away while a countdown is up, so this one waits for
@@ -386,37 +399,89 @@ final class SharpScalingModel {
             app.modeChanges.afterSwitch { [weak self] in
                 guard let self, let app = self.app else { return }
                 isSwitchWaiting = false
-                reload(app.displays)
+                // The countdown may have ended in a mode of the person's choosing.
+                app.refresh()
                 switchToSharpSizes(on: app.displays)
             }
             return
         }
+        // A request from `resolute` has its Keep/Revert question up without a switch of the
+        // app's under way, and the question is about a display this switch may change.
+        if let requests = app.agentRequests, requests.isAsking {
+            switchOnceAnswered(requests)
+            return
+        }
         var switched = false
+        var seen: Set<OverrideKey> = []
         for display in displays {
-            guard let status = states[display.id]?.status, status.state == .ready || status.state == .partial,
-                  let record = status.record, let wanted = record.switchTo
-            else { continue }
             let key = OverrideKey(display: display)
-            guard !switchLog.hasSwitched(key, saved: record.saved) else { continue }
-            switchLog.markSwitched(key, saved: record.saved)
-            let size = status.available.contains(wanted)
-                ? wanted
-                : SharpScalingPlan.switchTarget(from: display.currentMode, among: status.available, native: nil)
-            guard let size, let mode = SharpScalingStatus.sharpMode(for: size, on: display, keeping: display.currentMode),
-                  mode.modeID != display.currentModeID
+            // Identical displays share one override file, and so one setup.
+            guard seen.insert(key).inserted,
+                  let record = states[display.id]?.status?.record, record.switchTo != nil,
+                  !switchLog.hasSwitched(key, saved: record.saved)
             else { continue }
-            let previous = display.currentModeID
-            app.apply(mode, to: display, from: .panel)
-            switched = true
-            newlyReady.insert(key)
-            if let previous, app.displays.first(where: { $0.id == display.id })?.currentModeID == mode.modeID {
-                activity = Activity(
-                    displayID: display.id, displayName: display.name, size: size,
-                    modeID: mode.modeID, previousModeID: previous, date: now()
-                )
+            let sharing = displays.filter { OverrideKey(display: $0) == key }.map { shared in
+                SharpScalingSwitch.Candidate(display: shared, isReady: offersSharpSizes(shared))
+            }
+            switch SharpScalingSwitch.decide(for: record, among: sharing, history: app.historyEntries) {
+            case .wait:
+                continue
+            case .leave:
+                switchLog.markSwitched(key, saved: record.saved)
+            case .make(let displayID):
+                switchLog.markSwitched(key, saved: record.saved)
+                guard let chosen = displays.first(where: { $0.id == displayID }) else { continue }
+                if moveToSharpSize(of: record, on: chosen) { switched = true }
             }
         }
         if switched { reload(app.displays) }
+    }
+
+    /// Looks at the switch again once `requests` has its answer. The command puts its mode
+    /// back after that, which the screens tell of; until then the display uses a hidden
+    /// mode, which the switch waits out.
+    private func switchOnceAnswered(_ requests: AgentRequests) {
+        guard !isSwitchWaitingForAnswer else { return }
+        isSwitchWaitingForAnswer = true
+        withObservationTracking {
+            _ = requests.isAsking
+        } onChange: { [weak self] in
+            // Told as the question is about to end; the run loop's next turn comes after.
+            MainRunLoop.perform { [weak self] in
+                guard let self, let app = self.app else { return }
+                self.isSwitchWaitingForAnswer = false
+                app.refresh()
+                self.switchToSharpSizes(on: app.displays)
+            }
+        }
+    }
+
+    /// Whether macOS has read `display`'s override and offers sharp sizes for it.
+    private func offersSharpSizes(_ display: Display) -> Bool {
+        let state = states[display.id]?.status?.state
+        return state == .ready || state == .partial
+    }
+
+    /// Moves `display` to the sharp size `record` asked for, or the nearest one macOS offers
+    /// when it skipped that size. Returns whether a switch was made.
+    private func moveToSharpSize(of record: SharpScalingRecord, on display: Display) -> Bool {
+        guard let app, let status = states[display.id]?.status, let wanted = record.switchTo else { return false }
+        let size = status.available.contains(wanted)
+            ? wanted
+            : SharpScalingPlan.switchTarget(from: display.currentMode, among: status.available, native: nil)
+        guard let size, let mode = SharpScalingStatus.sharpMode(for: size, on: display, keeping: display.currentMode),
+              mode.modeID != display.currentModeID
+        else { return false }
+        let previous = display.currentModeID
+        app.apply(mode, to: display, from: .panel)
+        newlyReady.insert(OverrideKey(display: display))
+        if let previous, app.displays.first(where: { $0.id == display.id })?.currentModeID == mode.modeID {
+            activity = Activity(
+                displayID: display.id, displayName: display.name, size: size,
+                modeID: mode.modeID, previousModeID: previous, date: now()
+            )
+        }
+        return true
     }
 
     // MARK: - Types
@@ -437,8 +502,9 @@ final class SharpScalingModel {
         /// The panel's own resolution; nil when unknown.
         var native: SharpSize?
         var status: SharpScalingStatus?
-        /// False when turning Sharp Scaling off keeps the rest of a file changed since.
-        var restoresFileFromBefore = true
+        /// Why turning Sharp Scaling off keeps the rest of the file; nil when it puts back
+        /// the file from before.
+        var keepsRestOfFile: SharpScalingRemoval.Reason?
         /// Why the override couldn't be read.
         var readFailure: String?
 

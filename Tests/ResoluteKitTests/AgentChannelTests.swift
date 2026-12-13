@@ -252,6 +252,205 @@ import Testing
         #expect(log.requests.isEmpty)
     }
 
+    /// `ready` lets a command switch. While another command's question is up it hears that
+    /// the app is busy instead, so it changes nothing; the app is free once that is answered.
+    @Test func tellsACommandThatSaysHelloWhileAQuestionIsUpThatItIsBusy() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = ServerLog()
+        let answered = Latch()
+        let server = log.server(at: socket(in: folder)) { _ in
+            await answered.wait()
+            return .keptByPerson
+        }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let request = request
+        let seen = await onOwnThread { () -> (meanwhile: AgentChannelClient.AppStatus?, answer: PendingAnswer.Progress) in
+            guard let greeting = client.greet().greeting, let pending = try? greeting.ask(request) else {
+                return (nil, .failed(.closedWithoutAnswer))
+            }
+            guard blockUntil({ log.requests.count == 1 }) else { return (nil, .failed(.timedOut)) }
+            let meanwhile = client.checkApp()
+            answered.open()
+            return (meanwhile, pending.waitForAnswer(until: .now + .seconds(30)))
+        }
+        #expect(seen.meanwhile == .busy(AgentChannel.Busy.asking))
+        #expect(seen.answer == .answered(.keptByPerson))
+        // Asked on the connection it was greeted on: one request reached the dialog.
+        #expect(log.requests == [request])
+        #expect(await onOwnThread { client.checkApp() } == .ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15)))
+    }
+
+    /// A command that heard `ready` switches before it asks. Until it has asked, or let go,
+    /// no other command hears `ready`.
+    @Test func saysReadyToOneCommandAtATime() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = AgentChannelServer(socket: socket(in: folder)) { _ in .revertedByPerson }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let ready = AgentChannelClient.AppStatus.ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15))
+        let statuses = await onOwnThread { () -> [AgentChannelClient.AppStatus] in
+            let (first, greeting) = client.greet()
+            let meanwhile = client.checkApp()
+            // The command went away without asking, as one whose switch failed does.
+            greeting?.close()
+            var after = client.checkApp()
+            // The app hears the close a moment later, on its own queue.
+            _ = blockUntil {
+                if after != ready { after = client.checkApp() }
+                return after == ready
+            }
+            return [first, meanwhile, after]
+        }
+        #expect(statuses == [ready, .busy(AgentChannel.Busy.aboutToAsk), ready])
+    }
+
+    /// The app's own Keep/Revert question, or a switch of its own, keeps a command away too.
+    @Test func tellsACommandItIsBusyForAReasonOfTheAppsOwn() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let reason = Shared<String?>("Resolute is changing a display setting right now. Try again in a moment.")
+        let server = AgentChannelServer(socket: socket(in: folder), busy: { reason.value }) { _ in .keptByPerson }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        #expect(await onOwnThread { client.checkApp() } == .busy("Resolute is changing a display setting right now. Try again in a moment."))
+        reason.value = nil
+        #expect(await onOwnThread { client.checkApp() } == .ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15)))
+    }
+
+    /// A command that hangs after `ready` can't keep the others away for good, and when it
+    /// asks late it is still asked about, on a new connection.
+    @Test func letsGoOfACommandThatDoesNotAskInTime() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = ServerLog()
+        let server = log.server(at: socket(in: folder), limits: .init(askWindow: .milliseconds(50))) { _ in .keptByPerson }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let request = request
+        let ready = AgentChannelClient.AppStatus.ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15))
+        let seen = await onOwnThread { () -> (other: AgentChannelClient.AppStatus, late: PendingAnswer.Progress) in
+            let greeting = client.greet().greeting
+            var other = client.checkApp()
+            _ = blockUntil {
+                if other != ready { other = client.checkApp() }
+                return other == ready
+            }
+            let late = (try? greeting?.ask(request))?.waitForAnswer(until: .now + .seconds(30)) ?? .failed(.closedWithoutAnswer)
+            return (other, late)
+        }
+        #expect(seen.other == ready)
+        #expect(seen.late == .answered(.keptByPerson))
+    }
+
+    /// A command that has its answer still has to put the previous mode back. Until it lets
+    /// go of its connection, another command that says hello is told the app is busy: let
+    /// in, it would take the mode on trial for the one to go back to.
+    @Test func keepsOthersAwayUntilAnAnsweredCommandLetsGo() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = ServerLog()
+        let server = log.server(at: socket(in: folder)) { _ in .revertedByPerson }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let request = request
+        let ready = AgentChannelClient.AppStatus.ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15))
+        let seen = await onOwnThread { () -> [AgentChannelClient.AppStatus] in
+            let greeting = client.greet().greeting
+            let answer = (try? greeting?.ask(request))?.waitForAnswer(until: .now + .seconds(30))
+            guard answer == .answered(.revertedByPerson) else { return [] }
+            let whileEnding = client.checkApp()
+            let isHeld = server.isHeldByCommand
+            greeting?.close()
+            var after = client.checkApp()
+            _ = blockUntil {
+                if after != ready { after = client.checkApp() }
+                return after == ready
+            }
+            return [whileEnding, isHeld ? .busy("held") : .notRunning, after]
+        }
+        #expect(seen == [.busy(AgentChannel.Busy.finishing), .busy("held"), ready])
+        // The last check's own connection is the server's until it has seen it close.
+        #expect(await eventually { !server.isHeldByCommand })
+    }
+
+    /// So it is after a command dismissed its request, on Ctrl-C or when its wait ran out:
+    /// its revert is still to come.
+    @Test func keepsOthersAwayUntilACommandThatDismissedLetsGo() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = ServerLog()
+        let server = log.server(at: socket(in: folder)) { _ in
+            try? await Task.sleep(for: .seconds(60))
+            return .noAnswer(after: 15)
+        }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let request = request
+        let ready = AgentChannelClient.AppStatus.ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15))
+        let seen = await onOwnThread { () -> [AgentChannelClient.AppStatus] in
+            let greeting = client.greet().greeting
+            guard let pending = try? greeting?.ask(request), blockUntil({ log.requests.count == 1 }) else { return [] }
+            pending.dismiss(.interrupted)
+            var whileEnding = client.checkApp()
+            // The dismissal is read on the server's queue; until then the question is up.
+            _ = blockUntil {
+                if whileEnding == .busy(AgentChannel.Busy.asking) { whileEnding = client.checkApp() }
+                return whileEnding != .busy(AgentChannel.Busy.asking)
+            }
+            greeting?.close()
+            var after = client.checkApp()
+            _ = blockUntil {
+                if after != ready { after = client.checkApp() }
+                return after == ready
+            }
+            return [whileEnding, after]
+        }
+        #expect(seen == [.busy(AgentChannel.Busy.finishing), ready])
+        #expect(log.abandonments == [.dismissed(.interrupted)])
+    }
+
+    /// A command that hangs after its answer can't keep the others away for good.
+    @Test func letsGoOfAnAnsweredCommandThatNeverEnds() async throws {
+        let folder = try socketFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = ServerLog()
+        let server = log.server(at: socket(in: folder), limits: .init(settleWindow: .milliseconds(50))) { _ in .revertedByPerson }
+        try server.start()
+        defer { server.stop() }
+        let client = client(folder)
+        let request = request
+        let ready = AgentChannelClient.AppStatus.ready(.init(appVersion: ResoluteVersion.string, trialSeconds: 15))
+        let after = await onOwnThread { () -> AgentChannelClient.AppStatus in
+            let greeting = client.greet().greeting
+            _ = (try? greeting?.ask(request))?.waitForAnswer(until: .now + .seconds(30))
+            var after = client.checkApp()
+            _ = blockUntil {
+                if after != ready { after = client.checkApp() }
+                return after == ready
+            }
+            // Held to here, so only the app's own limit can have let go.
+            withExtendedLifetime(greeting) {}
+            return after
+        }
+        #expect(after == ready)
+    }
+
+    @Test func readsTheAppsReasonForNotBeingReady() {
+        #expect(AgentChannelClient.status(for: .init(.refused, "Not from the command line.")) == .refused("Not from the command line."))
+        #expect(AgentChannelClient.status(for: .init(.busy, "Try again shortly.")) == .busy("Try again shortly."))
+        #expect(AgentChannelClient.status(for: .init(.badRequest, "It is not JSON.")) == .unavailable("It is not JSON."))
+        #expect(AgentChannelClient.status(for: .init(.unsupportedVersion, "Another version.")) == .unavailable("Another version."))
+    }
+
     @Test func handsTheRequestToTheDialogAndReturnsItsAnswer() async throws {
         let folder = try socketFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -455,6 +654,8 @@ import Testing
         #expect(await eventually { log.cancelledDialogs == 1 })
     }
 
+    /// Busy, like the app with a question up: the command must not ask in the terminal
+    /// instead and switch over whatever those requests are about.
     @Test func turnsAwayConnectionsBeyondItsLimit() async throws {
         let folder = try socketFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -471,7 +672,7 @@ import Testing
                 return client(folder).checkApp()
             }
         }
-        #expect(try status.get() == .unavailable("Resolute is answering as many requests as it takes at once. Try again shortly."))
+        #expect(try status.get() == .busy("Resolute is answering as many requests as it takes at once. Try again shortly."))
     }
 
     /// An app that turns a connection away closes it at once, and may do so before the
@@ -659,6 +860,37 @@ private final class ServerLog: @unchecked Sendable {
         }, abandoned: { [self] _, abandonment in
             lock.withLock { ended.append(abandonment) }
         })
+    }
+}
+
+/// A dialog's answer, held back until the test gives it.
+private final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+
+    func open() {
+        lock.withLock { isOpen = true }
+    }
+
+    func wait() async {
+        while !lock.withLock({ isOpen }), !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+}
+
+/// A value read and written from any thread.
+private final class Shared<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) {
+        stored = value
+    }
+
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }
 

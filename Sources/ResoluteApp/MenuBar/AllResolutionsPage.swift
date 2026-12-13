@@ -26,6 +26,8 @@ struct AllResolutionsPage: View {
     }
 
     var body: some View {
+        // Read once: what the lists are made with is what a choice from them is made with.
+        let showsHidden = self.showsHidden
         let lists = AllResolutionsLists(
             display: display, showsLowResolution: showsLowResolution,
             includeLowResolution: model.preferences.showLowResolutionModes, includeHidden: showsHidden
@@ -59,7 +61,10 @@ struct AllResolutionsPage: View {
                 PanelSeparator()
                 PanelPopUpRow("Refresh Rate", symbol: .arrowTriangle2Circlepath, choices: lists.refreshRates.map { rate in
                     PanelChoice(rate.title, isSelected: rate.isSelected) {
-                        MainRunLoop.perform { model.setRefreshRate(rate.value, on: display.id, from: .panel) }
+                        // Among the modes the rates were listed from, so the mode offered is the one chosen.
+                        MainRunLoop.perform {
+                            model.setRefreshRate(rate.value, on: display.id, from: .panel, includeHidden: showsHidden)
+                        }
                     }
                 })
             }

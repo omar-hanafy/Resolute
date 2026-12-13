@@ -173,6 +173,59 @@ import Testing
         #expect(model.presets.map(\.name) == ["New Preset", "Gaming"])
     }
 
+    /// Presets switch to listed modes only, so a display in a hidden mode can't be part of
+    /// one. The app says so when it saves, as `resolute preset save` warns.
+    @Test func saysWhichDisplayANewPresetLeftOut() throws {
+        let hidden = try #require(dell.modes.first { $0.origin == .hidden })
+        try service.apply(modeID: hidden.modeID, to: dell.id, scope: .session)
+
+        let preset = try #require(model.newPresetFromCurrentSetup())
+        #expect(model.presets == [preset])
+        #expect(preset.name == "New Preset")
+        #expect(preset.displays.map(\.display.name) == ["Built-in Retina Display"])
+        #expect(errors.titles == ["“New Preset” was saved without DELL U2723QE"])
+        #expect(errors.messages == ["DELL U2723QE uses a hidden mode, which presets don’t switch to, so it was left out."])
+    }
+
+    @Test func saysHowManyDisplaysANewPresetLeftOut() throws {
+        var unknown = dell
+        unknown.id = 3
+        unknown.name = "Projector"
+        unknown.serialNumber = 7
+        unknown.currentModeID = nil
+        var hiddenDell = dell
+        hiddenDell.currentModeID = try #require(dell.modes.first { $0.origin == .hidden }).modeID
+        service.set([FakeDisplayService.builtIn, hiddenDell, unknown])
+
+        let preset = try #require(model.newPresetFromCurrentSetup())
+        #expect(preset.displays.map(\.display.name) == ["Built-in Retina Display"])
+        #expect(errors.titles == ["“New Preset” was saved without 2 displays"])
+        #expect(errors.messages == [
+            "DELL U2723QE uses a hidden mode, which presets don’t switch to, so it was left out.\n"
+                + "The current mode of Projector is unknown, so it was left out.",
+        ])
+    }
+
+    @Test func savesANewPresetOfEveryDisplayWithoutANote() throws {
+        let preset = try #require(model.newPresetFromCurrentSetup())
+        #expect(preset.displays.count == 2)
+        #expect(errors.titles.isEmpty)
+    }
+
+    /// With no display in a listed mode there is nothing to save, and the alert says why.
+    @Test func saysWhyANewPresetCouldNotBeSaved() throws {
+        var hiddenDell = dell
+        hiddenDell.currentModeID = try #require(dell.modes.first { $0.origin == .hidden }).modeID
+        service.set([hiddenDell])
+
+        #expect(model.newPresetFromCurrentSetup() == nil)
+        #expect(model.presets.isEmpty)
+        #expect(errors.titles == ["The preset could not be saved"])
+        #expect(errors.messages == [
+            "There is nothing to save. DELL U2723QE uses a hidden mode, which presets don’t switch to, so it was left out.",
+        ])
+    }
+
     @Test func appliesNoPresetWhileACountdownIsUp() throws {
         let preset = try model.saveCurrentSetupAsPreset(named: "Desk")
         model.apply(try listedMode(dell), to: dell)

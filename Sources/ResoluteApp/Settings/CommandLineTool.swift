@@ -11,9 +11,41 @@ struct CommandLineTool: Equatable, Sendable {
     /// Where an app bundle keeps the command (Scripts/build-app.sh puts it there).
     static let helperPath = "Contents/Helpers/resolute"
 
+    /// Where an app runs from, as far as a link to its command goes.
+    enum AppLocation: Equatable, Sendable {
+        /// A folder the app stays in, such as Applications.
+        case lasting
+        /// App Translocation: macOS runs a downloaded app that was never moved from a copy
+        /// it makes for that run, at a path that is gone afterwards.
+        case translocated
+        /// A disk image, or another volume nothing can be written to, which goes away when
+        /// it is ejected.
+        case readOnlyVolume
+
+        /// Judges the app at `path` on a volume that is read-only or not.
+        init(appPath path: String, isOnReadOnlyVolume: Bool) {
+            if path.split(separator: "/").contains("AppTranslocation") {
+                self = .translocated
+            } else if isOnReadOnlyVolume {
+                self = .readOnlyVolume
+            } else {
+                self = .lasting
+            }
+        }
+
+        /// Where the app at `url` is now.
+        init(appAt url: URL) {
+            let isReadOnly = (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly ?? false
+            self.init(appPath: url.path(percentEncoded: false), isOnReadOnlyVolume: isReadOnly)
+        }
+    }
+
     enum Status: Equatable, Sendable {
         /// Resolute isn't running from its app, so there's no command to link.
         case unavailable
+        /// Resolute runs from a place that won't last, so a link to its command would soon
+        /// point at nothing.
+        case temporaryApp(AppLocation)
         /// Nothing is at the link's path, or a link to a Resolute that is gone.
         case notInstalled
         /// The link points at a Resolute app's command: "resolute 0.4.0 is installed",
@@ -27,13 +59,27 @@ struct CommandLineTool: Equatable, Sendable {
     var link: URL
     /// The command inside this app; nil when Resolute isn't running from an app bundle.
     var bundled: URL?
+    /// Where this app runs from. The command is linked only from a place that lasts: opened
+    /// straight from its disk image or its download, the app is somewhere that is gone after
+    /// an eject or a restart, and the link, made as root, would be left pointing at nothing.
+    var location = AppLocation.lasting
 
     /// This app's command, linked at /usr/local/bin.
     static func live(bundle: Bundle = .main) -> CommandLineTool {
-        let bundled = bundle.bundleURL.pathExtension == "app"
-            ? bundle.bundleURL.appending(path: helperPath, directoryHint: .notDirectory)
-            : nil
-        return CommandLineTool(link: standardLink, bundled: bundled)
+        guard bundle.bundleURL.pathExtension == "app" else {
+            return CommandLineTool(link: standardLink, bundled: nil)
+        }
+        return CommandLineTool(
+            link: standardLink,
+            bundled: bundle.bundleURL.appending(path: helperPath, directoryHint: .notDirectory),
+            location: AppLocation(appAt: bundle.bundleURL)
+        )
+    }
+
+    /// What there is to say when no Resolute command is linked yet.
+    private var statusWithoutLink: Status {
+        guard bundled != nil else { return .unavailable }
+        return location == .lasting ? .notInstalled : .temporaryApp(location)
     }
 
     /// What is at the link's path now.
@@ -42,13 +88,13 @@ struct CommandLineTool: Equatable, Sendable {
         guard let destination = try? fileManager.destinationOfSymbolicLink(atPath: linkPath) else {
             // Not a link: nothing there, or a file of someone else's.
             if fileManager.fileExists(atPath: linkPath) { return .occupied(path: linkPath) }
-            return bundled == nil ? .unavailable : .notInstalled
+            return statusWithoutLink
         }
         let target = URL(filePath: destination, relativeTo: link.deletingLastPathComponent()).standardizedFileURL
         guard Self.isResoluteHelper(target.path(percentEncoded: false)) else { return .occupied(path: linkPath) }
         guard fileManager.fileExists(atPath: target.path(percentEncoded: false)) else {
             // The app it pointed at was moved or deleted; installing replaces the link.
-            return bundled == nil ? .unavailable : .notInstalled
+            return statusWithoutLink
         }
         let app = target.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return .installed(version: Self.version(ofAppAt: app) ?? ResoluteVersion.string, detail: Self.detail(link: link, target: target))
@@ -56,8 +102,9 @@ struct CommandLineTool: Equatable, Sendable {
 
     /// Links the command, as root or as the user. Refuses to replace anything that isn't a
     /// link to a Resolute app's command, so it never deletes another tool of the same name.
+    /// Nil when there is no command to link, or the app is somewhere that won't last.
     var installScript: String? {
-        guard let bundled else { return nil }
+        guard let bundled, location == .lasting else { return nil }
         let target = Shell.quote(bundled.path(percentEncoded: false))
         let link = Shell.quote(link.path(percentEncoded: false))
         let folder = Shell.quote((self.link.path(percentEncoded: false) as NSString).deletingLastPathComponent)

@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import ResoluteApp
 @testable import ResoluteKit
@@ -71,5 +73,59 @@ final class FakeLoginItem: LoginItemControlling {
         let loginItem = FakeLoginItem(.enabled, failure: CocoaError(.featureUnsupported))
         #expect(Diagnostics.run(["Resolute", "--unregister-login-item"], loginItem: loginItem) == 1)
         #expect(loginItem.unregisterCount == 1)
+    }
+}
+
+/// Rendering the gallery, with the capture itself stood in for: no window is shown and
+/// nothing is written.
+@MainActor
+@Suite struct GalleryRenderingTests {
+    @MainActor
+    final class Captures {
+        var files: [String] = []
+    }
+
+    let captures = Captures()
+    let folder = URL(filePath: "/nonexistent/gallery", directoryHint: .isDirectory)
+    let scenes = ["one", "two", "three"].map { id in
+        GalleryScene(id: id, title: id, size: CGSize(width: 40, height: 20)) { Color.clear }
+    }
+
+    func render(_ status: @escaping (String) -> Int32) -> Int32 {
+        let captures = captures
+        return GalleryRenderer.capture(scenes, into: folder, appearances: GalleryRenderer.Appearance.allCases) { _, url in
+            captures.files.append(url.lastPathComponent)
+            return status(url.lastPathComponent)
+        }
+    }
+
+    @Test func rendersEverySceneInBothAppearances() {
+        #expect(render { _ in 0 } == 0)
+        #expect(captures.files == [
+            "one.light.png", "one.dark.png", "two.light.png", "two.dark.png", "three.light.png", "three.dark.png",
+        ])
+    }
+
+    /// A scene that can't be captured doesn't stop the others.
+    @Test func goesOnAfterASceneThatFails() {
+        #expect(render { $0 == "one.dark.png" ? 1 : 0 } == 1)
+        #expect(captures.files.count == 6)
+    }
+
+    /// Without Screen Recording every capture fails. The renderer used to try all of them,
+    /// each after its wait, printing the system's error every time and never naming the
+    /// permission.
+    @Test func stopsAtOnceWithoutScreenRecording() {
+        #expect(render { _ in WindowCapture.noPermission } == WindowCapture.noPermission)
+        #expect(captures.files == ["one.light.png"])
+    }
+
+    @Test func aFailedCaptureIsThePermissionsOnlyWhenMacOSSaysItIsMissing() {
+        #expect(WindowCapture.failureStatus(1, hasPermission: false) == WindowCapture.noPermission)
+        #expect(WindowCapture.failureStatus(1, hasPermission: true) == 1)
+        #expect(WindowCapture.failureStatus(0, hasPermission: false) == 0)
+        #expect(WindowCapture.noPermission != 0)
+        #expect(WindowCapture.permissionMessage.contains("Screen Recording"))
+        #expect(WindowCapture.permissionMessage.contains("System Settings › Privacy & Security"))
     }
 }

@@ -16,15 +16,34 @@ public struct SharpScalingWriter: Sendable {
     /// What turning Sharp Scaling on for `display` with `sizes` would write, without writing.
     /// When `hasChanges` is false there is nothing to write, and no password to ask for.
     public func setup(for display: Display, sizes: [SharpSize], switchTo: SharpSize?) throws -> SharpScalingSetup {
-        try setup(from: store.editableFile(for: OverrideKey(display: display)), for: display, sizes: sizes, switchTo: switchTo)
+        try setup(
+            from: store.editableFile(for: OverrideKey(display: display)), for: display, sizes: sizes,
+            switchTo: switchTo, switchFrom: SharpScalingRecord.SwitchOrigin(display)
+        )
     }
 
     /// Writes `sizes` as `display`'s sharp sizes, keeping the override's other entries and
-    /// keys; see `SharpScalingSetup`. Writes nothing when the file holds them already.
+    /// keys; see `SharpScalingSetup`. Writes nothing when the file holds them already, with
+    /// the same switch. A switch asked for with `switchTo` is for `display` in the mode it
+    /// uses now, which go on record with it.
     @discardableResult
     public func turnOn(for display: Display, sizes: [SharpSize], switchTo: SharpSize?) async throws -> SharpScalingSetup {
+        try await turnOn(for: display, sizes: sizes, switchTo: switchTo, switchFrom: SharpScalingRecord.SwitchOrigin(display))
+    }
+
+    /// Writes `sizes` as `display`'s sharp sizes in place of the ones `record` holds, keeping
+    /// the switch `record` asks for as it was asked: for the display and the mode on record,
+    /// not for `display` as it is now.
+    @discardableResult
+    public func turnOn(for display: Display, sizes: [SharpSize], keepingSwitchOf record: SharpScalingRecord) async throws -> SharpScalingSetup {
+        try await turnOn(for: display, sizes: sizes, switchTo: record.switchTo, switchFrom: record.switchFrom)
+    }
+
+    private func turnOn(
+        for display: Display, sizes: [SharpSize], switchTo: SharpSize?, switchFrom: SharpScalingRecord.SwitchOrigin?
+    ) async throws -> SharpScalingSetup {
         let file = try store.editableFile(for: OverrideKey(display: display))
-        let setup = try setup(from: file, for: display, sizes: sizes, switchTo: switchTo)
+        let setup = try setup(from: file, for: display, sizes: sizes, switchTo: switchTo, switchFrom: switchFrom)
         guard setup.hasChanges else { return setup }
         try await installer.install(setup.override, expecting: file.installedState)
         return setup
@@ -55,13 +74,15 @@ public struct SharpScalingWriter: Sendable {
     }
 
     private func setup(
-        from file: OverrideStore.EditableOverride, for display: Display, sizes: [SharpSize], switchTo: SharpSize?
+        from file: OverrideStore.EditableOverride, for display: Display, sizes: [SharpSize], switchTo: SharpSize?,
+        switchFrom: SharpScalingRecord.SwitchOrigin?
     ) throws -> SharpScalingSetup {
         try SharpScalingSetup(
             file: file,
             sizes: sizes,
             offered: sizes.filter { SharpScalingStatus.isOffered($0, on: display) },
             switchTo: switchTo,
+            switchFrom: switchFrom,
             now: installer.now()
         )
     }

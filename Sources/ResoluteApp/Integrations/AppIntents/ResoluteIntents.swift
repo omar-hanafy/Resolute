@@ -93,7 +93,9 @@ struct MirrorDisplaysIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
         let isOn = try await ShortcutActions.current().mirror(change)
-        return .result(value: isOn, dialog: isOn ? "Mirroring is on." : "Mirroring is off.")
+        // Typed here: passed straight in, Swift 6.0 reads the two literals as String.
+        let dialog: IntentDialog = isOn ? "Mirroring is on." : "Mirroring is off."
+        return .result(value: isOn, dialog: dialog)
     }
 }
 
@@ -123,6 +125,11 @@ struct OpenResoluteIntent: AppIntent {
     static var description: IntentDescription? {
         IntentDescription("Opens the Resolute window.")
     }
+
+    /// macOS brings Resolute to the front before it runs the action. Run in the background as
+    /// the other actions are, Resolute could only ask to come forward, which macOS may turn
+    /// down while Shortcuts or Spotlight is in front, leaving the window behind them.
+    static let openAppWhenRun: Bool = true
 
     @MainActor
     func perform() async throws -> some IntentResult {

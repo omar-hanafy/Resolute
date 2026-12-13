@@ -45,23 +45,33 @@ enum SharpScalingText {
             + "macOS reads the override file when the display connects."
     }
 
-    /// Under Undo Setup… and beside Remove…: what turning Sharp Scaling off does to the file.
-    static func undoFootnote(restoresFileFromBefore: Bool) -> String {
-        restoresFileFromBefore
-            ? "Puts back the file from before. A backup is kept either way."
-            : "Takes out the sharp sizes and keeps the rest of the file, which changed since. A backup is kept either way."
+    /// Under Undo Setup…: what turning Sharp Scaling off does to the file. `reason` is why
+    /// the rest of the file stays; nil when the file from before goes back.
+    static func undoFootnote(keepingRestOfFile reason: SharpScalingRemoval.Reason?) -> String {
+        switch reason {
+        case nil:
+            "Puts back the file from before. A backup is kept either way."
+        case .changedSince:
+            "Takes out the sharp sizes and keeps the rest of the file, which changed since. A backup is kept either way."
+        case .backupMissing:
+            "Takes out the sharp sizes and keeps the rest of the file: its backup from before Sharp Scaling is gone. "
+                + "A new backup is kept either way."
+        }
     }
 
     /// The Sharp Scaling row once the sizes are in use (67:2175): "5 sizes, added today at
-    /// 9:42. Removing them puts back the file from before."
+    /// 9:42. Removing them puts back the file from before." `reason` as for `undoFootnote`.
     static func rowHelp(
-        sizes: Int, saved: Date, restoresFileFromBefore: Bool, now: Date = Date(), timeZone: TimeZone = .current,
-        locale: Locale = .current
+        sizes: Int, saved: Date, keepingRestOfFile reason: SharpScalingRemoval.Reason?, now: Date = Date(),
+        timeZone: TimeZone = .current, locale: Locale = .current
     ) -> String {
         let count = sizes == 1 ? "1 size" : "\(sizes) sizes"
-        let removing = restoresFileFromBefore
-            ? "Removing them puts back the file from before."
-            : "Removing them keeps the rest of the file, which changed since."
+        let them = sizes == 1 ? "it" : "them"
+        let removing = switch reason {
+        case nil: "Removing \(them) puts back the file from before."
+        case .changedSince: "Removing \(them) keeps the rest of the file, which changed since."
+        case .backupMissing: "Removing \(them) keeps the rest of the file: its backup from before Sharp Scaling is gone."
+        }
         return "\(count), added \(day(of: saved, now: now, timeZone: timeZone, locale: locale)) at "
             + "\(time(of: saved, timeZone: timeZone, locale: locale)). \(removing)"
     }

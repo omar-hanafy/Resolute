@@ -47,7 +47,11 @@ final class DisplayEditors {
     func editor(for key: OverrideKey) -> CustomResolutionsModel {
         if let editor = editors[key] { return editor }
         let editor = CustomResolutionsModel(
-            service: app.service, store: store, installer: installer, icons: icons, pinnedTo: key
+            service: app.service, store: store, installer: installer, icons: icons, pinnedTo: key,
+            // A display that is away has one name, the one its page's header shows.
+            nameWhenAway: { [weak app] key, listed in
+                DisplayPagePresentation.notConnectedName(for: key, listed: listed, history: app?.historyEntries ?? [])
+            }
         )
         // The panel's pictures, the header and Not Connected read the file through the app.
         editor.didWrite = { [weak app] in app?.refresh() }

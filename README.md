@@ -4,7 +4,7 @@ Choose the resolutions and refresh rates your Mac exposes from the menu bar, inc
 
 Resolute is a Swift menu-bar app and command-line tool inspired by [RDM](https://github.com/avibrazil/RDM), with mode validation, refresh-rate selection and recoverable hidden-mode trials.
 
-**Status: public Apple silicon beta — 0.3.0 beta 1.** Built-in and one external display have live-test coverage. Downloadable Developer ID signing and notarization, sleep/wake, reboot, and the complete privileged override workflow still need validation. Start with a source build; see the [validation record and remaining release gates](docs/production-readiness.md).
+**Status: 0.4.0, for Apple silicon.** Resolute changes display settings, and not every Mac, monitor and macOS version it supports has been tried. macOS 14 is the oldest version it is built for and has not been run. See [what has been validated and what remains](docs/production-readiness.md).
 
 ## What it does
 
@@ -21,14 +21,17 @@ Resolute is a Swift menu-bar app and command-line tool inspired by [RDM](https:/
 
 ## Requirements
 
-- macOS 14 Sonoma or later. **Apple silicon is the primary target** for development, default builds and CI. Intel compilation remains optional compatibility work, with no Intel hardware validation in the current review.
-- To build: Xcode 16 or later (the package needs Swift 6.0). Builds, tests and app packaging passed on Xcode 16.0, 26.6 and 27.0 in [hosted CI](https://github.com/omar-hanafy/Resolute/actions/runs/36164896941).
+- macOS 14 Sonoma or later. **Apple silicon is the primary target** for development, default builds and CI. Intel compilation remains optional compatibility work and has not been run on Intel hardware.
+- Resolute 0.4.0 has been run and tested on macOS 27, and its automated tests run in CI on macOS 15 and macOS 26 as well. **macOS 14 has not been run:** the app is compiled for it, but no hosted runner or local virtual machine for macOS 14 was available.
+- To build: Xcode 16 or later (the package needs Swift 6.0). CI builds, tests and packages the app with Xcode 16.0, 26.6 and 27.0.
 
 ## Download
 
-[Download Resolute 0.3.0 beta 1](https://github.com/omar-hanafy/Resolute/releases/tag/v0.3.0-beta.1): choose the DMG or ZIP for Apple silicon. The release includes `SHA256SUMS` to verify the archives. Open the DMG and drag Resolute to Applications, or extract the ZIP and move the app there.
+Download the DMG or the ZIP for Apple silicon from the [releases page](https://github.com/omar-hanafy/Resolute/releases). Open the DMG and drag Resolute to Applications, or extract the ZIP and move the app there, then open it. Each release includes `SHA256SUMS` to verify the archives.
 
-**The beta is ad hoc signed, not Developer ID signed or notarized.** macOS may block opening a downloaded copy; normal Gatekeeper acceptance has not been validated. Source builds are an alternative. Read the release notes and [remaining validation limits](docs/production-readiness.md) before changing display settings.
+From 0.4.0 on, the app is signed with a Developer ID certificate and notarized by Apple, so macOS opens it like any other downloaded app. The disk image itself is not signed; the app inside it is. 0.3.0 beta 1 was ad hoc signed and not notarized, and macOS may refuse to open a downloaded copy of it.
+
+Resolute changes display settings. Read [Recovery and limitations](#recovery-and-limitations) and [what has been validated](docs/production-readiness.md) first.
 
 ## Build and install from source
 
@@ -42,13 +45,23 @@ make install
 
 `make install` builds `dist/Resolute.app` (Apple silicon, signed ad hoc), stages the complete copy before replacing the installed app in `/Applications`, links the `resolute` command into `/usr/local/bin` when that folder is writable, and opens the app. An unrelated command or link is preserved. `make app` only builds; the results are in `dist/`. `UNIVERSAL=1 make app` optionally includes Intel.
 
-The source build uses an **ad hoc signature for local use**. It is not Developer ID signed or notarized. If `/Applications` is not writable, build with `make app` and run `open dist/Resolute.app`; the CLI is available as `dist/resolute`. A per-user installation is also possible with `RESOLUTE_APP_DIR="$HOME/Applications" RESOLUTE_BIN_DIR="$HOME/.local/bin" make install` (create the CLI directory and add it to `PATH` first). Use the same directory settings when uninstalling.
+The source build uses an **ad hoc signature for local use**, with the hardened runtime as a release has. It is not Developer ID signed or notarized. A shallow clone or a source archive builds as build 1, since the build number counts commits. If `/Applications` is not writable, build with `make app` and run `open dist/Resolute.app`; the CLI is available as `dist/resolute`. A per-user installation is also possible with `RESOLUTE_APP_DIR="$HOME/Applications" RESOLUTE_BIN_DIR="$HOME/.local/bin" make install` (create the CLI directory and add it to `PATH` first). Use the same directory settings when uninstalling.
 
-Maintainers can run `make release` to produce ZIP/DMG archives, `SHA256SUMS` and release notes in `dist/`; this does not publish a GitHub release. `SIGN_IDENTITY` selects a signing identity (default `-`, ad hoc). A Developer ID Application identity plus `NOTARY_PROFILE` enables submission to Apple, stapling the app, rebuilding the ZIP, and notarizing/stapling the DMG. That distribution path has not yet been validated; local packaging success does not establish Gatekeeper acceptance.
+Maintainers run `make release` to produce the ZIP and DMG, `SHA256SUMS` and release notes in `dist/`. It is a real release: it stops before building unless `CHANGELOG.md` has a section for the version and the checkout is a full clone with everything committed and pushed, and it ends by printing the `gh release create … --draft --target <commit>` command for a draft pinned to the commit it built. It publishes nothing itself. `XCODE_TEAM=<team id> make release` signs with the team's Developer ID certificate and has Apple notarize the app, both through the account signed in to Xcode; this is how 0.4.0 is made. If Apple takes longer than the wait, `RESUME=1` with the same team takes it up again without building or uploading anew. `SIGN_IDENTITY` with `NOTARY_PROFILE` (an identity in the keychain and `notarytool`) is the other route; it has not been run. `make package` (`DRY_RUN=1 Scripts/release.sh`) only packages an ad hoc build to check the packaging, as CI does.
 
 If you used RDM, quit it and remove it from System Settings › General › Login Items. Resolute reads the override files RDM wrote.
 
-To uninstall, run `make uninstall`. It quits the app, turns off Launch at Login, then removes the app, its preferences and its command-line link. Custom display overrides and their backups remain; restore or remove overrides before uninstalling if you want to undo them. (An app older than 0.2 can't turn Launch at Login off for it, so the script says where to do that.)
+## Uninstall
+
+From a source checkout, run `make uninstall`. It quits the app, turns off Launch at Login, then removes the app, its preferences and its command-line link. (An app older than 0.2 can't turn Launch at Login off for it, so the script says where to do that.)
+
+Without the source: turn off Launch at Login in Settings › General, choose Uninstall… for the `resolute` command in Settings › Command Line & Agents, choose Quit Resolute in the panel, and move Resolute from Applications to the Trash. `defaults delete com.omarhanafy.Resolute` removes its preferences.
+
+Either way, these stay until you remove them:
+
+- `~/Library/Application Support/Resolute`: your presets, History (which names the agents and terminal apps that changed a display) and the socket `resolute` uses to reach the app. Delete the folder to remove them.
+- Custom display overrides in `/Library/Displays/Contents/Resources/Overrides`, and their backups in `/Library/Application Support/Resolute/Backups`. Uninstalling does not undo an override: restore or remove overrides first if you want to undo them (`resolute overrides list` shows which exist). `sudo rm -r "/Library/Application Support/Resolute"` deletes the backups.
+- `~/.claude/skills/resolute`, if you installed the Claude Code skill from Settings.
 
 ## The menu bar panel
 
@@ -63,7 +76,7 @@ Right-click or Control-click the icon for the classic menu, which keyboard and V
 
 ## The window
 
-The window opens from the panel's title, a display's card, or Settings… (⌘,). Resolute is in the Dock and ⌘Tab while it is open; ⌘Q closes it, and Quit Resolute in the panel (or ⌃⌥⌘Q) quits.
+The window opens from the panel's title, a display's card, or Settings… (⌘,). Resolute is in the Dock and ⌘Tab while it is open; ⌘Q closes it, and Quit Resolute in the panel (or ⌃⌥⌘Q) quits. The Dock icon's menu switches sizes and refresh rates, applies presets and mirrors displays, with listed modes only.
 
 - **Resolution**: the same sizes and refresh rates as the panel, and every mode in a table.
 - **Custom Resolutions** and **Picture & Name** edit the display's override file (below). One Save writes them together.
@@ -71,6 +84,8 @@ The window opens from the panel's title, a display's card, or Settings… (⌘,)
 - **Presets**, **History** and **Settings** (General, Command Line & Agents, About).
 
 ## The command line
+
+The `resolute` command is inside the app. Settings › Command Line & Agents › Install… (also in Welcome) links it into `/usr/local/bin`, asking for an administrator password when that folder isn't yours to write, and Uninstall… removes the link. `make install` makes the same link.
 
 ```text
 $ resolute
@@ -96,9 +111,11 @@ $ resolute doctor                 # versions, displays, modes and overrides, for
 
 `-d` takes `main`, an index from `resolute displays`, `id:<number>`, or part of a display's name. `resolute help <command>` explains the rest.
 
-Only a person can keep a hidden mode. When the Resolute app is running, `resolute set --allow-hidden` asks on the display being tried, in the app's Keep/Revert dialog, which names the agent or terminal that asked; otherwise it asks in the terminal, and with neither it changes nothing. A kept hidden mode lasts until you log out. Ctrl-C reverts and closes the dialog, and `set --json` says how the trial ended.
+Only a person can keep a hidden mode. When the Resolute app is running, `resolute set --allow-hidden` asks on the display being tried, in the app's Keep/Revert dialog, which names the agent or terminal that asked; otherwise it asks in the terminal, and with neither it changes nothing. A command an agent runs is never asked in the terminal, where the agent could answer: without the app it changes nothing. If the app is already asking a Keep/Revert question, is about to, or another command is still putting its previous mode back, the command changes nothing and says the app is busy; run it again once that question is answered. With Settings › Command Line & Agents › Hidden modes asked for from the command line set to Don't allow, it changes nothing either. A kept hidden mode lasts until you log out. Ctrl-C reverts and closes the dialog, and `set --json` says how the trial ended.
 
 Every switch from the app and the command line is kept in History for 7 days, with who asked for it: `resolute history` lists it, and the app's History page can undo it.
+
+To give an agent the commands, the JSON keys and the hidden-mode rule, use Copy Agent Instructions in Settings › Command Line & Agents; Install Claude Code Skill… there writes them where Claude Code finds them.
 
 With `--json`, every key is always present, with `null` when there is no value; [docs/json.md](docs/json.md) lists them. Vendor and product IDs are hex strings, the way `--vendor` and `--product` take them. `resolute --generate-completion-script zsh` (or `bash`, `fish`) prints shell completions.
 
@@ -134,7 +151,7 @@ sudo resolute overrides prune --keep 5 --all            # deletes older backups
 
 ## Recovery and limitations
 
-For a hidden-mode trial, wait for the 15-second countdown to restore the previous mode if the picture is unusable. Keep the app or terminal running while it attempts recovery. If the display disconnects, reconnect it. If automatic restoration fails, use a working screen to inspect `resolute displays` and `resolute modes -d <display>`, then select a known usable mode or `resolute set --default -d <display>`. Display and mode IDs can change on reconnect; read them again instead of reusing old IDs. Logging out ends a session-scoped trial.
+For a hidden-mode trial, wait for the countdown to restore the previous mode if the picture is unusable: 15 seconds, unless you chose a longer trial in Settings › General. Keep the app or terminal running while it attempts recovery. If the display disconnects, reconnect it. If automatic restoration fails, use a working screen to inspect `resolute displays` and `resolute modes -d <display>`, then select a known usable mode or `resolute set --default -d <display>`. Display and mode IDs can change on reconnect; read them again instead of reusing old IDs. Logging out ends a session-scoped trial.
 
 For a custom override, use **Restore Backup…** to return to a previous file, or **Remove Override…** to remove the installed override, then reconnect the display or restart. These changes require administrator authorization and apply to every monitor sharing the same vendor/product IDs. Uninstalling the app does not undo an override.
 
@@ -150,17 +167,20 @@ The macOS 27 record layout is documented in [docs/design/2026-09-25-resolute-des
 
 ```sh
 make build       # swift build
-make test        # unit tests (Swift Testing): the library, the command line and the editor
+make test        # unit tests (Swift Testing): the library, the design system, the command line and the app
 make lint        # shellcheck on the scripts
 make live-test   # also switches the main display's refresh rate for a moment and back
 make app         # dist/Resolute.app and dist/resolute
-make release     # dist/Resolute-<version>.zip, .dmg and SHA256SUMS
+make package     # dist/Resolute-<version>.zip, .dmg and SHA256SUMS from an ad hoc build, to check the packaging
+make release     # the same as a release: needs a clean, pushed checkout; see Build from source
+make gallery     # every design-system and app scene as pictures in .build/gallery
+make assets      # embeds the artwork in Design/ again after a Figma export
 make icon        # regenerates Resources/AppIcon.icns
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers changes and bug reports. [TESTING.md](TESTING.md) lists the checks that need a person and a screen. [The production review](docs/production-readiness.md) records the current evidence and remaining release gates. [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
-CI (`.github/workflows/ci.yml`) checks Apple silicon on macOS 15/Xcode 16, macOS 26/Xcode 26, and the hosted Xcode 27 preview, lints and runs the tests on every push to `main` and every pull request, but only while the repo is public; while it's private, a run only happens when a maintainer starts one by hand.
+On every push to `main` and every pull request, CI (`.github/workflows/ci.yml`) lints the scripts and the workflow, then builds, runs the tests and packages the app on Apple silicon with Xcode 16.0 on macOS 15, Xcode 26.6 on macOS 26 and Xcode 27.0 on GitHub's Xcode 27 image. On each it then checks the built app (`Scripts/ci-checks.sh`): its seal, hardened runtime and contents, its command-line switches, a dry-run ZIP and DMG, `resolute overrides` writing, backing up, restoring and removing an override in `/Library` as root for a display nobody has, launching and quitting the app, and a render of the app's scenes kept as an artifact. It runs only while the repo is public; while it's private, a run only happens when a maintainer starts one by hand. No job runs macOS 14.
 
 `Resolute.app/Contents/MacOS/Resolute --dump-menu` prints the menu as it would appear, and `--render-editor file.png` captures the Custom Resolutions window without showing it (the terminal needs the Screen Recording permission). `Scripts/render-gallery.sh <folder>` draws every scene of the design gallery with sample displays, in Light and Dark; the pictures in `docs/images` are its `displays.custom-resolutions.saved` scene.
 

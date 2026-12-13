@@ -133,10 +133,8 @@ struct AddResolutionSheet: View {
     }
 
     private func applyRatio() {
-        guard case .ratio(let ratio) = aspect,
-              let width = Int(widthText.trimmingCharacters(in: .whitespaces)), width > 0
-        else { return }
-        heightText = String(ratio.height(forWidth: width))
+        guard let height = aspect.height(followingWidth: widthText) else { return }
+        heightText = height
     }
 
     private func add() {
@@ -201,6 +199,14 @@ enum AspectChoice: Hashable {
     func matches(width: Int, height: Int) -> Bool {
         guard case .ratio(let ratio) = self else { return true }
         return ratio.height(forWidth: width) == height
+    }
+
+    /// What the height field shows once `width` is typed: the height this ratio gives it.
+    /// Nil leaves the field as it is: Any leaves the height to the person, and a width that
+    /// is not a size, read with the bound every size has, has no height to follow it.
+    func height(followingWidth width: String) -> String? {
+        guard case .ratio(let ratio) = self, let width = ResolutionInput.dimension(width) else { return nil }
+        return String(ratio.height(forWidth: width))
     }
 }
 
@@ -291,11 +297,17 @@ enum ResolutionInput {
     }
 
     static func size(width: String, height: String) -> (width: Int, height: Int)? {
-        let sizes = 1...ModeQuery.maximumDimension
-        guard let width = Int(width.trimmingCharacters(in: .whitespaces)),
-              let height = Int(height.trimmingCharacters(in: .whitespaces)),
-              sizes.contains(width), sizes.contains(height)
-        else { return nil }
+        guard let width = dimension(width), let height = dimension(height) else { return nil }
         return (width, height)
+    }
+
+    /// One side of a size as typed: a whole number from 1 to `ModeQuery.maximumDimension`.
+    /// The fields are read only through here, so a larger number never reaches arithmetic
+    /// it could overflow.
+    static func dimension(_ text: String) -> Int? {
+        guard let value = Int(text.trimmingCharacters(in: .whitespaces)), (1...ModeQuery.maximumDimension).contains(value) else {
+            return nil
+        }
+        return value
     }
 }

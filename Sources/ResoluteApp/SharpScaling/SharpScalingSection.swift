@@ -53,7 +53,7 @@ struct SharpScalingSection: View {
                 action: .init("Undo Setup…", isProminent: false) {
                     Task { await sharp.turnOff(for: display) }
                 },
-                footnote: SharpScalingText.undoFootnote(restoresFileFromBefore: restoresFileFromBefore),
+                footnote: SharpScalingText.undoFootnote(keepingRestOfFile: sharp.states[display.id]?.keepsRestOfFile),
                 isWorking: sharp.isWorking(on: display)
             )
         case .ready?, .partial?:
@@ -67,10 +67,6 @@ struct SharpScalingSection: View {
 
     private var currentSize: SharpSize? {
         display.currentMode.map { SharpSize($0) }
-    }
-
-    private var restoresFileFromBefore: Bool {
-        sharp.states[display.id]?.restoresFileFromBefore ?? true
     }
 
     /// Up while Set Up Sharp Scaling… asked for this display's sheet.
@@ -96,7 +92,7 @@ struct SharpScalingRow: View {
             FormRow(
                 "Sharp Scaling",
                 help: SharpScalingText.rowHelp(
-                    sizes: status.saved.count, saved: record.saved, restoresFileFromBefore: state.restoresFileFromBefore
+                    sizes: status.saved.count, saved: record.saved, keepingRestOfFile: state.keepsRestOfFile
                 ),
                 buttonTitle: "Remove…"
             ) {

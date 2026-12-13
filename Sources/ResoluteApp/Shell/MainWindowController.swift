@@ -108,11 +108,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// Asks the window to close, as its close button does, so a page can ask first.
-    func performClose() {
-        window?.performClose(nil)
-    }
-
     private func updateTitle() {
         let title = model.windowTitle(for: navigation.route)
         if window?.title != title.title { window?.title = title.title }

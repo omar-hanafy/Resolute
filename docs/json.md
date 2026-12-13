@@ -46,7 +46,7 @@ An object:
 
 ## `resolute set --json`
 
-An object, printed once the change is over: at once for a listed mode, and after the trial for a hidden one. A hidden mode needs a person to keep it. When the Resolute app is running, it asks in a dialog on the display, and the command waits for the answer; otherwise the command asks in the terminal, and without one it changes nothing and fails.
+An object, printed once the change is over: at once for a listed mode, and after the trial for a hidden one. A hidden mode needs a person to keep it. When the Resolute app is running, it asks in a dialog on the display, and the command waits for the answer; otherwise the command asks in the terminal, and without one it changes nothing and fails. A command an agent runs is never asked in the terminal: without the app it changes nothing and fails.
 
 Standard output carries only this object. What the command is doing, such as `Waiting up to 15 s for someone at the display to keep it…`, goes to standard error, and so does the terminal's Keep prompt when standard output is not a terminal. A command that fails prints no JSON, so check the exit status first.
 
@@ -161,7 +161,7 @@ An array of the changes History lists, newest first, after `--source` and `--lim
 | Key | Type | Meaning |
 |---|---|---|
 | `id` | string | The change's ID. |
-| `date` | string | When the change ended: ISO 8601, in UTC. |
+| `date` | string | When the change ended: ISO 8601, in UTC. Changes are listed in the order they ended; a date that contradicts that order, because the clock was set since, is given as the date of the change it must come before or after. |
 | `source` | string | Where it was asked for: `panel`, `menu`, `window`, `dock`, `keyboard` (a shortcut that works from anywhere), `terminal` (a person running `resolute`), `agent` or `shortcuts`. |
 | `agent` | string or null | The agent that ran `resolute`, such as `Claude Code`. |
 | `app` | string or null | The terminal or app `resolute` ran in, such as `Terminal`. |
@@ -210,12 +210,17 @@ Sizes are written `WIDTHxHEIGHT` in points, as `resolute set` takes them.
 | Key | Type | Meaning |
 |---|---|---|
 | `display` | string | The display's name. |
-| `scaling` | string | `off`, `waiting` (saved, waiting for the display to reconnect), `on` or `partial` (macOS skipped some sizes). |
+| `scaling` | string | `off`, `waiting` (saved, and macOS doesn't offer every size yet), `on` or `partial` (macOS skipped some sizes). |
 | `saved` | number | How many sharp sizes the override holds. |
 | `available` | number | How many of them macOS offers now. |
 | `skipped` | array of strings | The sizes macOS left out after reading the file. |
 | `current` | string or null | The display's size now. |
 | `hidpi` | boolean or null | Whether the size in use is drawn at 2×. |
+
+macOS reads the override file when the display connects, which the command can't see. Saved
+sizes that macOS doesn't offer are `waiting` until it offers one it didn't offer when they were
+saved, or the Mac has restarted since; after that they are `skipped` and the state is `partial`.
+The Resolute app sees the display reconnect, so its page can say so sooner.
 
 ## `resolute doctor --json`
 

@@ -634,4 +634,734 @@ import Testing
         let calls = try Self.calls(sandbox.callsLog)
         #expect(!calls.contains { $0.hasPrefix("Resolute --unregister-login-item") })
     }
+
+    /// The link's target is compared as text when uninstalling, so the folder has to read
+    /// the same however it was typed: with a slash at its end the link was left dangling.
+    @Test(arguments: ["/", "//"]) func uninstallFindsTheLinkOfAnInstallWhoseFolderEndedInASlash(ending: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        var typed = sandbox.env
+        typed["RESOLUTE_APP_DIR"] = sandbox.appDir.path + ending
+        typed["RESOLUTE_BIN_DIR"] = sandbox.binDir.path + ending
+
+        let installed = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/install.sh").path], env: typed)
+        #expect(installed.status == 0, "\(installed.output)")
+        let link = sandbox.binDir.appending(path: "resolute")
+        let app = sandbox.appDir.appending(path: "Resolute.app")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == app.appending(path: "Contents/Helpers/resolute").path)
+
+        let removed = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/uninstall.sh").path], env: sandbox.env)
+        #expect(removed.status == 0, "\(removed.output)")
+        #expect(!FileManager.default.fileExists(atPath: app.path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil, "the link was left dangling")
+    }
+
+    /// A link made by an install from before the folder was tidied still names it with the
+    /// slash, and is this installation's all the same.
+    @Test func uninstallRemovesALinkWhoseTargetWasWrittenWithADoubledSlash() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        let app = sandbox.appDir.appending(path: "Resolute.app")
+        try FileManager.default.copyItem(at: sandbox.repo.appending(path: "dist/Resolute.app"), to: app)
+        let link = sandbox.binDir.appending(path: "resolute")
+        try FileManager.default.createSymbolicLink(
+            atPath: link.path, withDestinationPath: sandbox.appDir.path + "//Resolute.app/Contents/Helpers/resolute")
+
+        let removed = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/uninstall.sh").path], env: sandbox.env)
+        #expect(removed.status == 0, "\(removed.output)")
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil, "the link was left dangling")
+    }
+
+    /// A relative folder means the same place to both scripts: counted from where the person
+    /// runs them, not from the repository install.sh moves into.
+    @Test func aRelativeFolderIsCountedFromWhereTheScriptsAreRun() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        let caller = folder.appending(path: "somewhere else")
+        try FileManager.default.createDirectory(at: caller, withIntermediateDirectories: true)
+        var typed = sandbox.env
+        typed["RESOLUTE_APP_DIR"] = "Apps"
+        typed["RESOLUTE_BIN_DIR"] = "./tools/"
+        try FileManager.default.createDirectory(at: caller.appending(path: "tools"), withIntermediateDirectories: true)
+        let from = { (script: String) in "cd \(Self.shellQuote(caller.path)) && exec /bin/bash \(Self.shellQuote(sandbox.repo.appending(path: "Scripts/\(script)").path))" }
+
+        let installed = try Self.run("/bin/bash", ["-c", from("install.sh")], env: typed)
+        #expect(installed.status == 0, "\(installed.output)")
+        let app = caller.appending(path: "Apps/Resolute.app")
+        #expect(FileManager.default.fileExists(atPath: app.appending(path: "Contents/Info.plist").path), "\(installed.output)")
+        #expect(!FileManager.default.fileExists(atPath: sandbox.repo.appending(path: "Apps").path))
+        let link = caller.appending(path: "tools/resolute")
+        // The folder is named as the shell names it (/var is /private/var there), not resolved.
+        let target = try FileManager.default.destinationOfSymbolicLink(atPath: link.path)
+        #expect(target.hasPrefix("/") && target.hasSuffix("/somewhere else/Apps/Resolute.app/Contents/Helpers/resolute"))
+        #expect(!target.contains("//") && !target.contains("/./"))
+
+        let removed = try Self.run("/bin/bash", ["-c", from("uninstall.sh")], env: typed)
+        #expect(removed.status == 0, "\(removed.output)")
+        #expect(!FileManager.default.fileExists(atPath: app.path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil, "the link was left dangling")
+    }
+
+    /// Presets and History are the person's own and stay, so uninstalling says where they
+    /// are; the only folder it used to name was the one in /Library.
+    @Test func uninstallSaysWhichOfThePersonsFilesItLeft() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        let home = folder.appending(path: "home")
+        let support = home.appending(path: "Library/Application Support/Resolute")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try Data("[]".utf8).write(to: support.appending(path: "presets.json"))
+        var env = sandbox.env
+        env["HOME"] = home.path
+
+        let result = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/uninstall.sh").path], env: env)
+        #expect(result.status == 0, "\(result.output)")
+        #expect(result.output.contains("Your presets and History in \(support.path) are untouched too."))
+        #expect(result.output.contains("rm -rf \"\(support.path)\""))
+        #expect(FileManager.default.fileExists(atPath: support.appending(path: "presets.json").path))
+    }
+
+    @Test func uninstallNamesNoFolderOfThePersonsWhenThereIsNone() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sandbox = try Self.makeSandbox(in: folder, running: false)
+        let home = folder.appending(path: "home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        var env = sandbox.env
+        env["HOME"] = home.path
+
+        let result = try Self.run("/bin/bash", [sandbox.repo.appending(path: "Scripts/uninstall.sh").path], env: env)
+        #expect(result.status == 0, "\(result.output)")
+        #expect(result.output.contains("Custom resolution overrides in /Library/Displays"))
+        #expect(!result.output.contains("presets"))
+    }
+
+    // MARK: - Checkouts
+
+    /// Git for the checkouts these tests make, kept apart from the person's own settings.
+    private static let gitEnvironment = [
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Script Tests",
+        "GIT_AUTHOR_EMAIL": "tests@example.com",
+        "GIT_COMMITTER_NAME": "Script Tests",
+        "GIT_COMMITTER_EMAIL": "tests@example.com",
+    ]
+
+    private static func git(_ arguments: [String], in directory: URL) throws {
+        let result = try run("/usr/bin/git", ["-C", directory.path] + arguments, env: gitEnvironment)
+        try #require(result.status == 0, "git \(arguments.joined(separator: " ")):\n\(result.output)")
+    }
+
+    private static func commit(_ message: String, in checkout: URL) throws {
+        try git(["add", "--all"], in: checkout)
+        try git(["commit", "--quiet", "--message", message], in: checkout)
+    }
+
+    /// A checkout as a release needs it: two commits on `main`, pushed to the bare
+    /// repository beside it, with a changelog whose newest section is `heading`.
+    private static func makeCheckout(in folder: URL, heading: String = "## 9.9.9 — 2026-12-12") throws -> URL {
+        let origin = folder.appending(path: "origin.git")
+        let checkout = folder.appending(path: "checkout")
+        try FileManager.default.createDirectory(at: checkout.appending(path: "Sources/ResoluteKit"), withIntermediateDirectories: true)
+        try git(["init", "--quiet", "--bare", "--initial-branch", "main", origin.path], in: folder)
+        try git(["init", "--quiet", "--initial-branch", "main"], in: checkout)
+        try Data(#"public enum ResoluteVersion { public static let string = "9.9.9" }\#n"#.utf8)
+            .write(to: checkout.appending(path: "Sources/ResoluteKit/Version.swift"))
+        try commit("Start", in: checkout)
+        try Data("# Changelog\n\n\(heading)\n\n### Added\n\n- Everything.\n\n## 9.9.8 — 2026-12-01\n\n- Less.\n".utf8)
+            .write(to: checkout.appending(path: "CHANGELOG.md"))
+        try commit("Write the changelog", in: checkout)
+        try git(["remote", "add", "origin", origin.path], in: checkout)
+        try git(["push", "--quiet", "--set-upstream", "origin", "main"], in: checkout)
+        return checkout
+    }
+
+    /// Sources lib.sh in `directory` and runs `command` there.
+    private static func runLibrary(_ command: String, in directory: URL) throws -> (status: Int32, output: String) {
+        let script = "cd \(shellQuote(directory.path)) && source \(shellQuote(libPath)) && \(command)"
+        return try run("/bin/bash", ["-c", script], env: gitEnvironment)
+    }
+
+    /// The build number is the number of commits, which only a full clone of its own can count.
+    @Test func countsTheCommitsOnlyWhereItCan() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkout = try Self.makeCheckout(in: folder)
+
+        let counted = try Self.runLibrary("build_number", in: checkout)
+        #expect(counted.status == 0 && counted.output == "2\n", "\(counted.output)")
+
+        // As CI checks out: one commit of the two.
+        let shallow = folder.appending(path: "shallow")
+        try Self.git(["clone", "--quiet", "--depth", "1", "file://" + folder.appending(path: "origin.git").path, shallow.path], in: folder)
+        let uncounted = try Self.runLibrary("build_number", in: shallow)
+        #expect(uncounted.status != 0 && uncounted.output.isEmpty, "\(uncounted.output)")
+
+        // A source archive, also when it was unpacked inside some other checkout.
+        let archive = checkout.appending(path: "unpacked")
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        let inside = try Self.runLibrary("build_number", in: archive)
+        #expect(inside.status != 0 && inside.output.isEmpty, "\(inside.output)")
+        let outside = folder.appending(path: "plain")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let plain = try Self.runLibrary("build_number", in: outside)
+        #expect(plain.status != 0 && plain.output.isEmpty, "\(plain.output)")
+    }
+
+    /// macOS 15 has `diskutil image create from` too, but without `--volumeName`: the release
+    /// script made no disk image there. Such a diskutil is passed over for hdiutil.
+    @Test func usesDiskutilForDiskImagesOnlyWhereItTakesTheOptions() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func chosen(createUsage: String, attachUsage: String, helpStatus: Int = 0) throws -> String {
+            let tools = folder.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            let diskutil = """
+                #!/bin/bash
+                case "$*" in
+                  "image create from --help") echo 'USAGE: diskutil image create from \(createUsage) <source> <destination>'; exit \(helpStatus) ;;
+                  "image attach --help") echo 'USAGE: diskutil image attach \(attachUsage) <image-url>'; exit \(helpStatus) ;;
+                  *) exit 64 ;;
+                esac
+                """
+            let tool = tools.appending(path: "diskutil")
+            try diskutil.write(to: tool, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+            let command = "PATH=\(Self.shellQuote(tools.path)):\"$PATH\"; if has_diskutil_image; then echo diskutil; else echo hdiutil; fi"
+            return try Self.runLibrary(command, in: folder).output
+        }
+        let attach = "[--readOnly] [--nobrowse] [--mountPoint <mountPoint>]"
+        // macOS 26 and later.
+        let current = try chosen(createUsage: "[--format <format>] [--volumeName <volumeName>]", attachUsage: attach)
+        #expect(current == "diskutil\n")
+        // macOS 15.
+        let older = try chosen(createUsage: "[--encrypt] [--format <format>]", attachUsage: attach)
+        #expect(older == "hdiutil\n")
+        let withoutMountPoint = try chosen(createUsage: "[--format <format>] [--volumeName <volumeName>]", attachUsage: "[--readOnly]")
+        #expect(withoutMountPoint == "hdiutil\n")
+        // Before `diskutil image`.
+        let none = try chosen(createUsage: "", attachUsage: "", helpStatus: 1)
+        #expect(none == "hdiutil\n")
+    }
+
+    /// On a hosted macOS 15 runner hdiutil refused to open the image it had just made
+    /// ("Resource temporarily unavailable") and the release stopped. A refusal is tried again.
+    @Test func opensADiskImageThatIsBusyAtFirst() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func attach(refusals: Int) throws -> (status: Int32, tries: String) {
+            let tools = folder.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            let count = tools.appending(path: "count")
+            let scripts = [
+                "diskutil": "#!/bin/bash\nexit 1\n",
+                "sleep": "#!/bin/bash\nexit 0\n",
+                "hdiutil": """
+                    #!/bin/bash
+                    echo try >> \(Self.shellQuote(count.path))
+                    [ "$(wc -l < \(Self.shellQuote(count.path)))" -gt \(refusals) ] && exit 0
+                    echo 'hdiutil: attach failed - Resource temporarily unavailable' >&2
+                    exit 1
+
+                    """,
+            ]
+            for (name, script) in scripts {
+                let tool = tools.appending(path: name)
+                try script.write(to: tool, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+            }
+            let command = "PATH=\(Self.shellQuote(tools.path)):\"$PATH\"; attach_disk_image image.dmg mount 2>/dev/null"
+            let status = try Self.runLibrary(command, in: folder).status
+            return (status, try String(contentsOf: count, encoding: .utf8))
+        }
+        let busyTwice = try attach(refusals: 2)
+        #expect(busyTwice.status == 0)
+        #expect(busyTwice.tries == "try\ntry\ntry\n")
+        let neverOpens = try attach(refusals: 99)
+        #expect(neverOpens.status != 0)
+        #expect(neverOpens.tries == String(repeating: "try\n", count: 5))
+    }
+
+    // MARK: - What a release asks of its checkout
+
+    private static func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScriptTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    private static func releaseCheck(in checkout: URL) throws -> (status: Int32, output: String) {
+        try runLibrary("check_release_ready 9.9.9 CHANGELOG.md", in: checkout)
+    }
+
+    @Test func aCheckoutWithEverythingPushedCanBeReleased() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkout = try Self.makeCheckout(in: folder)
+        // A file of the person's own, outside what is built, is no reason to stop.
+        try Data("link".utf8).write(to: checkout.appending(path: "Figma.webloc"))
+        let result = try Self.releaseCheck(in: checkout)
+        #expect(result.status == 0 && result.output.isEmpty, "\(result.output)")
+    }
+
+    /// The notes of a version still headed "Unreleased" were published empty.
+    @Test func aReleaseNeedsNotesUnderItsOwnVersion() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkout = try Self.makeCheckout(in: folder, heading: "## Unreleased")
+        let result = try Self.releaseCheck(in: checkout)
+        #expect(result.status == 1)
+        #expect(result.output.contains("Can't release 9.9.9: CHANGELOG.md has no notes for it."), "\(result.output)")
+    }
+
+    @Test func aReleaseNeedsEverythingItBuildsCommitted() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkout = try Self.makeCheckout(in: folder)
+        try Data("# Changed\n".utf8).write(to: checkout.appending(path: "CHANGELOG.md"))
+        try Data("let extra = 1\n".utf8).write(to: checkout.appending(path: "Sources/ResoluteKit/Extra.swift"))
+        let result = try Self.releaseCheck(in: checkout)
+        #expect(result.status == 1)
+        #expect(result.output.contains("changes that are not committed"), "\(result.output)")
+        #expect(result.output.contains(" M CHANGELOG.md"), "\(result.output)")
+        #expect(result.output.contains("under Sources are not in git but would be built in"), "\(result.output)")
+        #expect(result.output.contains("Sources/ResoluteKit/Extra.swift"), "\(result.output)")
+    }
+
+    @Test func aReleaseNeedsItsCommitOnTheRemote() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkout = try Self.makeCheckout(in: folder)
+        try Data("let extra = 1\n".utf8).write(to: checkout.appending(path: "Sources/ResoluteKit/Extra.swift"))
+        try Self.commit("Add more", in: checkout)
+        let result = try Self.releaseCheck(in: checkout)
+        #expect(result.status == 1)
+        #expect(result.output.contains("is not on any remote branch. Push it first"), "\(result.output)")
+    }
+
+    @Test func aReleaseNeedsAFullCloneOfItsOwn() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkout = try Self.makeCheckout(in: folder)
+        let shallow = folder.appending(path: "shallow")
+        try Self.git(["clone", "--quiet", "--depth", "1", "file://" + folder.appending(path: "origin.git").path, shallow.path], in: folder)
+        let fromShallow = try Self.releaseCheck(in: shallow)
+        #expect(fromShallow.status == 1)
+        #expect(fromShallow.output.contains("this is a shallow clone"), "\(fromShallow.output)")
+
+        let unpacked = checkout.appending(path: "unpacked")
+        try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: checkout.appending(path: "CHANGELOG.md"), to: unpacked.appending(path: "CHANGELOG.md"))
+        let fromArchive = try Self.releaseCheck(in: unpacked)
+        #expect(fromArchive.status == 1)
+        #expect(fromArchive.output.contains("this folder is not a git checkout"), "\(fromArchive.output)")
+    }
+
+    /// A release's tag can't be moved, so one that already names another commit stops it.
+    @Test func aReleaseStopsAtATagThatNamesAnotherCommit() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let checkout = try Self.makeCheckout(in: folder)
+        try Self.git(["tag", "v9.9.9", "HEAD~1"], in: checkout)
+        let elsewhere = try Self.releaseCheck(in: checkout)
+        #expect(elsewhere.status == 1)
+        #expect(elsewhere.output.contains("the tag v9.9.9 already names another commit"), "\(elsewhere.output)")
+        try Self.git(["tag", "--force", "v9.9.9", "HEAD"], in: checkout)
+        let here = try Self.releaseCheck(in: checkout)
+        #expect(here.status == 0, "\(here.output)")
+    }
+
+    // MARK: - release.sh
+
+    /// Stands in for build-app.sh: a signed bundle around a small system program, so that
+    /// packaging and its checks run for real without compiling the app.
+    private static let fakeBuildScript = #"""
+        #!/bin/bash
+        set -euo pipefail
+        cd "$(dirname "$0")/.."
+        APP=dist/Resolute.app
+        rm -rf "$APP"
+        mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers"
+        cp /usr/bin/true "$APP/Contents/MacOS/Resolute"
+        cp /usr/bin/true "$APP/Contents/Helpers/resolute"
+        plutil -create xml1 "$APP/Contents/Info.plist"
+        plutil -insert CFBundleIdentifier -string com.example.ResoluteScriptTests "$APP/Contents/Info.plist"
+        plutil -insert CFBundleExecutable -string Resolute "$APP/Contents/Info.plist"
+        plutil -insert CFBundleShortVersionString -string 9.9.9 "$APP/Contents/Info.plist"
+        plutil -insert CFBundleVersion -string 7 "$APP/Contents/Info.plist"
+        codesign --force --sign - --options runtime --identifier com.omarhanafy.Resolute.cli "$APP/Contents/Helpers/resolute" 2>/dev/null
+        codesign --force --sign - --options runtime "$APP" 2>/dev/null
+        cp "$APP/Contents/Helpers/resolute" dist/resolute
+        echo built >> dist/builds
+        """#
+
+    private static func addScripts(to repo: URL) throws {
+        let scripts = repo.appending(path: "Scripts")
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+        for name in ["release.sh", "lib.sh"] {
+            try FileManager.default.copyItem(at: scriptsDir.appending(path: name), to: scripts.appending(path: name))
+        }
+        let build = scripts.appending(path: "build-app.sh")
+        try Data((fakeBuildScript + "\n").utf8).write(to: build)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: build.path)
+        try Data("dist/\n".utf8).write(to: repo.appending(path: ".gitignore"))
+    }
+
+    /// A checkout ready to release, with release.sh and a stand-in build-app.sh in it.
+    private static func makeReleaseRepo(in folder: URL, heading: String = "## 9.9.9 — 2026-12-12") throws -> URL {
+        let checkout = try makeCheckout(in: folder, heading: heading)
+        try addScripts(to: checkout)
+        try commit("Add the scripts", in: checkout)
+        try git(["push", "--quiet"], in: checkout)
+        return checkout
+    }
+
+    private static func release(_ repo: URL, env: [String: String] = [:]) throws -> (status: Int32, output: String) {
+        var environment = gitEnvironment
+        for (key, value) in env { environment[key] = value }
+        return try run("/bin/bash", [repo.appending(path: "Scripts/release.sh").path], env: environment)
+    }
+
+    private static func exists(_ path: String, in repo: URL) -> Bool {
+        FileManager.default.fileExists(atPath: repo.appending(path: path).path)
+    }
+
+    /// What CI runs: the packaging, from a folder that is no checkout and has no notes.
+    @Test func aDryRunPackagesWithoutAskingAnythingOfTheCheckout() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = folder.appending(path: "source archive")
+        try FileManager.default.createDirectory(at: repo.appending(path: "Sources/ResoluteKit"), withIntermediateDirectories: true)
+        try Data(#"public enum ResoluteVersion { public static let string = "9.9.9" }\#n"#.utf8)
+            .write(to: repo.appending(path: "Sources/ResoluteKit/Version.swift"))
+        try Data("# Changelog\n\n## Unreleased\n\n- Soon.\n".utf8).write(to: repo.appending(path: "CHANGELOG.md"))
+        try Self.addScripts(to: repo)
+
+        let result = try Self.release(repo, env: ["DRY_RUN": "1"])
+        #expect(result.status == 0, "\(result.output)")
+        #expect(Self.exists("dist/Resolute-9.9.9.zip", in: repo) && Self.exists("dist/Resolute-9.9.9.dmg", in: repo))
+        #expect(!Self.exists("dist/RELEASE-NOTES.md", in: repo))
+        #expect(result.output.contains("Dry run"), "\(result.output)")
+        #expect(!result.output.contains("gh release"), "\(result.output)")
+        let sums = try Self.run("/bin/bash", ["-c", "cd \(Self.shellQuote(repo.appending(path: "dist").path)) && shasum -a 256 -c SHA256SUMS"])
+        #expect(sums.status == 0, "\(sums.output)")
+    }
+
+    @Test(arguments: [["XCODE_TEAM": "ABCDE12345"], ["NOTARY_PROFILE": "profile"], ["SIGN_IDENTITY": "Developer ID Application: A (ABCDE12345)"]])
+    func aDryRunSignsForNobodyAndSendsNothing(setting: [String: String]) throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = try Self.makeReleaseRepo(in: folder)
+        var env = setting
+        env["DRY_RUN"] = "1"
+        let result = try Self.release(repo, env: env)
+        #expect(result.status == 1)
+        #expect(result.output.contains("DRY_RUN packages an ad hoc build"), "\(result.output)")
+        #expect(!Self.exists("dist/builds", in: repo))
+    }
+
+    /// It used to warn, write empty notes and print the command that publishes them.
+    @Test func aReleaseWithoutNotesStopsBeforeItBuilds() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = try Self.makeReleaseRepo(in: folder, heading: "## Unreleased")
+        let result = try Self.release(repo)
+        #expect(result.status == 1)
+        #expect(result.output.contains("CHANGELOG.md has no notes for it."), "\(result.output)")
+        #expect(!Self.exists("dist", in: repo))
+        #expect(!result.output.contains("gh release"), "\(result.output)")
+    }
+
+    /// The command it ends with makes a draft whose tag names the commit that was built.
+    @Test func aReleaseEndsWithADraftPinnedToItsCommit() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = try Self.makeReleaseRepo(in: folder)
+        let head = try Self.run("/usr/bin/git", ["-C", repo.path, "rev-parse", "HEAD"], env: Self.gitEnvironment)
+        let commit = head.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        try #require(commit.count == 40)
+
+        let result = try Self.release(repo)
+        #expect(result.status == 0, "\(result.output)")
+        let command = "gh release create v9.9.9 dist/Resolute-9.9.9.zip dist/Resolute-9.9.9.dmg dist/SHA256SUMS "
+            + "--draft --target \(commit) --title \"Resolute 9.9.9\" --notes-file dist/RELEASE-NOTES.md"
+        #expect(result.output.contains(command), "\(result.output)")
+        #expect(result.output.contains("Not notarized"), "\(result.output)")
+        let notes = try String(contentsOf: repo.appending(path: "dist/RELEASE-NOTES.md"), encoding: .utf8)
+        #expect(notes == "### Added\n\n- Everything.\n")
+    }
+
+    // MARK: - Signing and notarizing through Xcode's account
+
+    /// Stand-ins, ahead of the real tools on PATH, for what only Apple's side can do.
+    /// `xcodebuild` records its calls in CALLS_LOG, uploads with status UPLOAD_STATUS and
+    /// hands the archive's app back from the READY_AFTER-th time it is asked; `codesign`
+    /// describes every program as signed for FAKE_TEAM and passes anything else on;
+    /// `xcrun stapler` exits with STAPLER_STATUS; `spctl` names SPCTL_SOURCE as the source.
+    private static func makeNotaryStubs(in folder: URL) throws -> URL {
+        let bin = folder.appending(path: "notarybin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let xcodebuild = #"""
+            #!/bin/bash
+            echo "xcodebuild $*" >> "$CALLS_LOG"
+            action="$1"; archive=""; out=""
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                -archivePath) archive="$2"; shift ;;
+                -exportPath) out="$2"; shift ;;
+              esac
+              shift
+            done
+            if [ "$action" = "-exportArchive" ]; then
+              echo "Uploaded Resolute"
+              exit "${UPLOAD_STATUS:-0}"
+            fi
+            asked="$(grep -c -e '-exportNotarizedApp' "$CALLS_LOG")"
+            if [ "$asked" -lt "${READY_AFTER:-1}" ]; then
+              echo "error: the archive is still being processed" >&2
+              exit 70
+            fi
+            mkdir -p "$out"
+            cp -R "$archive/Products/Applications/Resolute.app" "$out/"
+            echo "** EXPORT SUCCEEDED **"
+            """#
+        let codesign = #"""
+            #!/bin/bash
+            case " $* " in
+              *" --display "*)
+                target="${@: -1}"
+                identifier=com.omarhanafy.Resolute
+                case "$target" in */Helpers/resolute) identifier=com.omarhanafy.Resolute.cli ;; esac
+                {
+                  echo "Identifier=$identifier"
+                  echo "CodeDirectory v=20500 size=100 flags=${FAKE_FLAGS:-0x10000(runtime)} hashes=1+1 location=embedded"
+                  echo "Authority=Developer ID Application: Script Tests (${FAKE_TEAM:-ABCDE12345})"
+                  echo "TeamIdentifier=${FAKE_TEAM:-ABCDE12345}"
+                } >&2
+                exit 0
+                ;;
+            esac
+            exec /usr/bin/codesign "$@"
+            """#
+        let xcrun = #"""
+            #!/bin/bash
+            if [ "$1" = stapler ]; then
+              echo "stapler $2"
+              exit "${STAPLER_STATUS:-0}"
+            fi
+            exec /usr/bin/xcrun "$@"
+            """#
+        let spctl = #"""
+            #!/bin/bash
+            echo "source=${SPCTL_SOURCE:-Notarized Developer ID}" >&2
+            """#
+        for (name, body) in ["xcodebuild": xcodebuild, "codesign": codesign, "xcrun": xcrun, "spctl": spctl] {
+            let url = bin.appending(path: name)
+            try Data((body + "\n").utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        return bin
+    }
+
+    /// The environment for an XCODE_TEAM release of `repo` against the stand-ins. The wait
+    /// for Apple is long and asks often, so a slow Mac never runs it out by accident.
+    private static func xcodeRelease(in folder: URL, readyAfter: Int) throws -> [String: String] {
+        let stubs = try makeNotaryStubs(in: folder)
+        var path = stubs.path
+        if let existing = ProcessInfo.processInfo.environment["PATH"] { path += ":\(existing)" }
+        return [
+            "PATH": path,
+            "CALLS_LOG": folder.appending(path: "xcodebuild-calls.log").path,
+            "XCODE_TEAM": "ABCDE12345",
+            "READY_AFTER": "\(readyAfter)",
+            "RESOLUTE_NOTARY_POLL_INTERVAL": "0.05",
+            "RESOLUTE_NOTARY_TIMEOUT": "600",
+        ]
+    }
+
+    @Test func signsUploadsWaitsForAppleAndPackagesWhatComesBack() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = try Self.makeReleaseRepo(in: folder)
+        let env = try Self.xcodeRelease(in: folder, readyAfter: 3)
+
+        let result = try Self.release(repo, env: env)
+        #expect(result.status == 0, "\(result.output)")
+        #expect(result.output.contains("Signed for team ABCDE12345 and notarized."), "\(result.output)")
+        #expect(result.output.contains("--draft --target "), "\(result.output)")
+        #expect(Self.exists("dist/Resolute-9.9.9.zip", in: repo) && Self.exists("dist/Resolute-9.9.9.dmg", in: repo))
+
+        let calls = try Self.calls(folder.appending(path: "xcodebuild-calls.log"))
+        let uploads = calls.filter { $0.contains("-exportArchive") }
+        #expect(uploads.count == 1 && uploads[0].contains("-allowProvisioningUpdates"), "\(calls)")
+        #expect(calls.filter { $0.contains("-exportNotarizedApp") }.count == 3, "\(calls)")
+
+        // What Xcode was handed: an archive of the built app for the team, to sign and upload.
+        let work = repo.appending(path: "dist/notarization")
+        let archive = try Data(contentsOf: work.appending(path: "Resolute.xcarchive/Info.plist"))
+        let info = try #require(try PropertyListSerialization.propertyList(from: archive, format: nil) as? [String: Any])
+        let properties = try #require(info["ApplicationProperties"] as? [String: Any])
+        #expect(properties["ApplicationPath"] as? String == "Applications/Resolute.app")
+        #expect(properties["CFBundleIdentifier"] as? String == "com.example.ResoluteScriptTests")
+        #expect(properties["CFBundleShortVersionString"] as? String == "9.9.9")
+        #expect(properties["CFBundleVersion"] as? String == "7")
+        #expect(properties["Team"] as? String == "ABCDE12345")
+        #expect(properties["SigningIdentity"] as? String == "-")
+        let architectures = try #require(properties["Architectures"] as? [String])
+        #expect(architectures.contains { $0.hasPrefix("arm64") }, "\(architectures)")
+        #expect(info["ArchiveVersion"] as? Int == 2)
+        #expect(info["CreationDate"] is Date)
+        #expect(info["Name"] as? String == "Resolute" && info["SchemeName"] as? String == "Resolute")
+        let exported = try Data(contentsOf: work.appending(path: "ExportOptions.plist"))
+        let options = try #require(try PropertyListSerialization.propertyList(from: exported, format: nil) as? [String: String])
+        #expect(options == ["method": "developer-id", "destination": "upload", "teamID": "ABCDE12345", "signingStyle": "automatic"])
+    }
+
+    /// Each thing a notarized release must be, missing in turn.
+    @Test(arguments: [
+        (["SPCTL_SOURCE": "Unnotarized Developer ID"], "Gatekeeper does not accept"),
+        (["STAPLER_STATUS": "66"], "has no valid notarization ticket stapled to it"),
+        (["FAKE_FLAGS": "0x0(none)"], "is not signed with the hardened runtime."),
+        (["FAKE_TEAM": "ZZZZZ99999"], "is not signed for team ABCDE12345."),
+    ])
+    func aReleaseThatIsNotWhatGatekeeperNeedsIsNotPackaged(miss: [String: String], message: String) throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = try Self.makeReleaseRepo(in: folder)
+        var env = try Self.xcodeRelease(in: folder, readyAfter: 1)
+        for (key, value) in miss { env[key] = value }
+
+        let result = try Self.release(repo, env: env)
+        #expect(result.status == 1)
+        #expect(result.output.contains("Not ready to distribute:") && result.output.contains(message), "\(result.output)")
+        #expect(!Self.exists("dist/Resolute-9.9.9.zip", in: repo) && !Self.exists("dist/SHA256SUMS", in: repo))
+        #expect(!result.output.contains("gh release"), "\(result.output)")
+    }
+
+    @Test func aFailedUploadStopsTheRelease() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = try Self.makeReleaseRepo(in: folder)
+        var env = try Self.xcodeRelease(in: folder, readyAfter: 1)
+        env["UPLOAD_STATUS"] = "70"
+
+        let result = try Self.release(repo, env: env)
+        #expect(result.status == 1)
+        #expect(result.output.contains("Xcode could not sign and upload the app"), "\(result.output)")
+        let calls = try Self.calls(folder.appending(path: "xcodebuild-calls.log"))
+        #expect(!calls.contains { $0.contains("-exportNotarizedApp") }, "\(calls)")
+    }
+
+    /// Apple can take longer than the wait. The upload stays, and RESUME fetches the answer
+    /// later without building or uploading again.
+    @Test func aWaitThatRanOutCanBeTakenUpAgain() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = try Self.makeReleaseRepo(in: folder)
+        var env = try Self.xcodeRelease(in: folder, readyAfter: 1_000_000)
+        env["RESOLUTE_NOTARY_TIMEOUT"] = "1"
+
+        let timedOut = try Self.release(repo, env: env)
+        #expect(timedOut.status == 1)
+        #expect(timedOut.output.contains("Apple has not finished notarizing after 1 seconds."), "\(timedOut.output)")
+        #expect(timedOut.output.contains("XCODE_TEAM=ABCDE12345 RESUME=1 Scripts/release.sh"), "\(timedOut.output)")
+        #expect(!Self.exists("dist/SHA256SUMS", in: repo))
+
+        env["RESUME"] = "1"
+        env["READY_AFTER"] = "1"
+        env["RESOLUTE_NOTARY_TIMEOUT"] = "600"
+        let resumed = try Self.release(repo, env: env)
+        #expect(resumed.status == 0, "\(resumed.output)")
+        #expect(Self.exists("dist/SHA256SUMS", in: repo))
+        let calls = try Self.calls(folder.appending(path: "xcodebuild-calls.log"))
+        #expect(calls.filter { $0.contains("-exportArchive") }.count == 1, "\(calls)")
+        let builds = try String(contentsOf: repo.appending(path: "dist/builds"), encoding: .utf8)
+        #expect(builds == "built\n")
+    }
+
+    /// The upload belongs to the commit it was built from.
+    @Test func anUploadOfAnotherCommitIsNotTakenUp() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repo = try Self.makeReleaseRepo(in: folder)
+        var env = try Self.xcodeRelease(in: folder, readyAfter: 1)
+        env["RESUME"] = "1"
+        let nothing = try Self.release(repo, env: env)
+        #expect(nothing.status == 1)
+        #expect(nothing.output.contains("There is no upload to take up again"), "\(nothing.output)")
+
+        let work = repo.appending(path: "dist/notarization")
+        try FileManager.default.createDirectory(at: work.appending(path: "Resolute.xcarchive"), withIntermediateDirectories: true)
+        try Data("0000000000000000000000000000000000000000\n".utf8).write(to: work.appending(path: "commit"))
+        let other = try Self.release(repo, env: env)
+        #expect(other.status == 1)
+        #expect(other.output.contains("not the one checked out"), "\(other.output)")
+    }
+
+    /// Apple's verdict, once Xcode has it in the archive, ends the wait at once.
+    @Test func aRejectionEndsTheWait() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stubs = try Self.makeNotaryStubs(in: folder)
+        let archive = folder.appending(path: "Resolute.xcarchive")
+        let submission = archive.appending(path: "Submissions/1")
+        try FileManager.default.createDirectory(at: submission, withIntermediateDirectories: true)
+        try Data(#"{"status": "Invalid", "statusSummary": "Archive contains critical validation errors"}"#.utf8)
+            .write(to: submission.appending(path: "notarization-log.json"))
+        let script = """
+            export PATH=\(Self.shellQuote(stubs.path)):"$PATH" CALLS_LOG=\(Self.shellQuote(folder.appending(path: "calls.log").path)) READY_AFTER=1000000
+            source \(Self.shellQuote(Self.libPath))
+            rc=0
+            fetch_notarized_app \(Self.shellQuote(archive.path)) \(Self.shellQuote(folder.appending(path: "out").path)) \(Self.shellQuote(folder.appending(path: "fetch.log").path)) || rc=$?
+            echo "rc=$rc"
+            """
+        let result = try Self.run("/bin/bash", ["-c", script])
+        #expect(result.output.contains("Apple did not notarize the app: Invalid."), "\(result.output)")
+        #expect(result.output.hasSuffix("rc=1\n"), "\(result.output)")
+    }
+
+    /// An image without the app, or without the link to drag it onto, is not one to ship.
+    @Test func checksWhatADiskImageHolds() throws {
+        let folder = try Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let staged = folder.appending(path: "staged")
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
+        try Data("not an app".utf8).write(to: staged.appending(path: "Read Me.txt"))
+        let image = folder.appending(path: "Empty.dmg")
+        let script = """
+            source \(Self.shellQuote(Self.libPath))
+            create_disk_image Empty \(Self.shellQuote(staged.path)) \(Self.shellQuote(image.path)) >/dev/null 2>&1 || exit 90
+            rc=0
+            verify_disk_image \(Self.shellQuote(image.path)) || rc=$?
+            echo "rc=$rc"
+            """
+        let result = try Self.run("/bin/bash", ["-c", script])
+        #expect(result.output.contains("has no Resolute.app in it."), "\(result.output)")
+        #expect(result.output.contains("has no link to /Applications in it."), "\(result.output)")
+        #expect(result.output.hasSuffix("rc=1\n"), "\(result.output)")
+    }
+
+    // MARK: - ci-checks.sh
+
+    /// The two checks that write to /Library as root, or start and quit the app, are for a
+    /// machine that is thrown away afterwards. Anywhere else they stop before doing anything.
+    @Test(arguments: ["overrides", "launch"]) func aCheckThatChangesTheMacRunsOnlyOnAHostedRunner(check: String) throws {
+        let script = Self.scriptsDir.appending(path: "ci-checks.sh").path
+        let result = try Self.run("/usr/bin/env", ["-u", "GITHUB_ACTIONS", "-u", "RESOLUTE_CI_ROOT", "/bin/bash", script, check])
+        #expect(result.status == 1)
+        #expect(result.output.contains("so it runs only on a GitHub-hosted runner."), "\(result.output)")
+    }
+
+    @Test func aCheckItDoesNotKnowIsAUsageError() throws {
+        let result = try Self.run("/bin/bash", [Self.scriptsDir.appending(path: "ci-checks.sh").path, "everything"])
+        #expect(result.status == 64)
+        #expect(result.output.contains("usage: Scripts/ci-checks.sh"), "\(result.output)")
+    }
 }

@@ -14,6 +14,9 @@ public struct AgentChannelClient: Sendable {
         /// The app turned the request away: the person doesn't allow hidden modes from the
         /// command line. Why, in words.
         case refused(String)
+        /// The app is there but a Keep/Revert question is up or on its way, so nothing may
+        /// change now. Why, in words.
+        case busy(String)
     }
 
     public var socket: URL
@@ -30,35 +33,66 @@ public struct AgentChannelClient: Sendable {
         self.answerGrace = answerGrace
     }
 
-    /// Says hello, before anything changes, to learn whether the app is there to ask and how
-    /// long its trial lasts.
+    /// Says hello to learn whether the app is there to ask and how long its trial lasts,
+    /// and lets go of it again. A command about to switch uses `greet()`.
     public func checkApp() -> AppStatus {
+        let (status, greeting) = greet()
+        greeting?.close()
+        return status
+    }
+
+    /// Says hello, before anything changes. When the app is ready, the greeting keeps the
+    /// connection: while it is open the app tells no other command `ready`, so the mode this
+    /// command is about to try is the only one a person is asked about.
+    public func greet() -> (status: AppStatus, greeting: Greeting?) {
         let deadline = ContinuousClock.now + responseTimeout
         do {
             let descriptor = try connect(until: deadline)
-            defer { close(descriptor) }
-            try Self.send(.hello, on: descriptor, until: deadline)
-            var buffer = LineBuffer()
-            switch try Self.reply(on: descriptor, into: &buffer, until: deadline) {
-            case .ready(let ready):
-                return .ready(ready)
-            case .error(let problem) where problem.code == .refused:
-                return .refused(problem.message)
-            case .error(let problem):
-                return .unavailable(problem.message)
-            case .answer:
-                return .unavailable("Resolute answered a question it was not asked.")
+            do {
+                try Self.send(.hello, on: descriptor, until: deadline)
+                var buffer = LineBuffer()
+                switch try Self.reply(on: descriptor, into: &buffer, until: deadline) {
+                case .ready(let ready):
+                    return (.ready(ready), Greeting(ready: ready, client: self, descriptor: descriptor))
+                case .error(let problem):
+                    close(descriptor)
+                    return (Self.status(for: problem), nil)
+                case .answer:
+                    close(descriptor)
+                    return (.unavailable("Resolute answered a question it was not asked."), nil)
+                }
+            } catch {
+                close(descriptor)
+                throw error
             }
         } catch AgentChannelError.appNotRunning {
-            return .notRunning
+            return (.notRunning, nil)
+        } catch AgentChannelError.refused(let problem) {
+            // The app's reason came before `hello` went out.
+            return (Self.status(for: problem), nil)
         } catch {
             AgentChannel.log.error("Resolute could not be asked: \(error.localizedDescription, privacy: .public)")
-            return .unavailable(error.localizedDescription)
+            return (.unavailable(error.localizedDescription), nil)
         }
     }
 
-    /// Sends `request` and returns it open, for the answer to be awaited.
+    /// What the app's reason for not saying `ready` means for the command.
+    static func status(for problem: AgentChannel.Problem) -> AppStatus {
+        switch problem.code {
+        case .refused: .refused(problem.message)
+        case .busy: .busy(problem.message)
+        case .unsupportedVersion, .badRequest: .unavailable(problem.message)
+        }
+    }
+
+    /// Sends `request` and returns it open, for the answer to be awaited. The answer owns
+    /// the connection: closing it tells the app the trial is over.
     public func ask(_ request: ConfirmHiddenModeRequest) throws -> PendingAnswer {
+        PendingAnswer(descriptor: try send(request), heldBy: nil)
+    }
+
+    /// Sends `request` on a new connection, which the caller owns.
+    fileprivate func send(_ request: ConfirmHiddenModeRequest) throws -> Int32 {
         try request.validate()
         let deadline = ContinuousClock.now + responseTimeout
         let descriptor = try connect(until: deadline)
@@ -72,7 +106,7 @@ public struct AgentChannelClient: Sendable {
             Asked Resolute to confirm mode \(request.modeID) on \(request.display.name, privacy: .public) \
             for \(request.requester.name, privacy: .public)
             """)
-        return PendingAnswer(descriptor: descriptor)
+        return descriptor
     }
 
     /// Connects, and checks that the app runs as the person whose folder holds the socket.
@@ -129,9 +163,62 @@ public struct AgentChannelClient: Sendable {
     }
 }
 
+/// The app's `ready`, and the connection it came on. The command switches, then asks on
+/// it, and keeps it until its trial is over: the mode kept, or the previous one back. Only
+/// then does it `close()`, which is what lets the app tell the next command `ready`; closed
+/// earlier, that command could switch from the mode still on trial and put it back later.
+/// Closing it without asking tells the app that no question is coming.
+public final class Greeting {
+    public let ready: AgentChannel.Ready
+    public let client: AgentChannelClient
+    private var descriptor: Int32?
+
+    init(ready: AgentChannel.Ready, client: AgentChannelClient, descriptor: Int32) {
+        self.ready = ready
+        self.client = client
+        self.descriptor = descriptor
+    }
+
+    deinit {
+        close()
+    }
+
+    /// Sends `request` and returns it open, for the answer to be awaited. An app that has
+    /// let go of the connection meanwhile, because the switch took longer than it waits,
+    /// is asked on a new one. Either way the connection stays the greeting's, open after the
+    /// answer too, until `close()`.
+    public func ask(_ request: ConfirmHiddenModeRequest) throws -> PendingAnswer {
+        try request.validate()
+        guard let descriptor, !UnixSocket.isClosedByPeer(descriptor) else {
+            close()
+            let descriptor = try client.send(request)
+            self.descriptor = descriptor
+            return PendingAnswer(descriptor: descriptor, heldBy: self)
+        }
+        do {
+            try AgentChannelClient.send(.confirmHiddenMode(request), on: descriptor, until: .now + client.responseTimeout)
+        } catch {
+            close()
+            throw error
+        }
+        AgentChannel.log.notice("""
+            Asked Resolute to confirm mode \(request.modeID) on \(request.display.name, privacy: .public) \
+            for \(request.requester.name, privacy: .public)
+            """)
+        return PendingAnswer(descriptor: descriptor, heldBy: self)
+    }
+
+    public func close() {
+        guard let descriptor else { return }
+        self.descriptor = nil
+        Darwin.close(descriptor)
+    }
+}
+
 /// A request the app is answering. Poll `fileDescriptor` and call `readAnswer()` when it is
-/// readable, or call `waitForAnswer(until:)`. Closing it, or dismissing it, closes the
-/// app's dialog if it is still up.
+/// readable, or call `waitForAnswer(until:)`. Dismissing it closes the app's dialog if it is
+/// still up; so does closing it when it owns its connection. One asked through a `Greeting`
+/// leaves the connection to the greeting, which closes it when the trial is over.
 public final class PendingAnswer {
     public enum Progress: Equatable, Sendable {
         /// Nothing complete has arrived yet.
@@ -143,13 +230,17 @@ public final class PendingAnswer {
 
     /// Readable once the app answers or closes the connection. Valid until `close()`.
     public let fileDescriptor: Int32
+    /// The greeting whose connection this is, kept so the connection lasts as long as the
+    /// answer is in use; nil when the connection is this answer's own.
+    private let greeting: Greeting?
     private var buffer = LineBuffer()
     private var isOpen = true
     /// The answer or failure, once there is one.
     private var outcome: Progress?
 
-    init(descriptor: Int32) {
+    init(descriptor: Int32, heldBy greeting: Greeting?) {
         fileDescriptor = descriptor
+        self.greeting = greeting
     }
 
     deinit {
@@ -200,8 +291,8 @@ public final class PendingAnswer {
         }
     }
 
-    /// Tells the app the answer is no longer needed, so it closes its dialog, and closes
-    /// the connection. The caller puts the previous mode back.
+    /// Tells the app the answer is no longer needed, so it closes its dialog, and stops
+    /// reading. The caller puts the previous mode back.
     public func dismiss(_ reason: AgentChannel.DismissReason) {
         guard isOpen else { return }
         if outcome == nil, let line = try? AgentChannel.line(AgentChannel.CommandMessage.dismiss(reason)) {
@@ -212,9 +303,10 @@ public final class PendingAnswer {
         close()
     }
 
+    /// Stops reading, and closes the connection when it is this answer's own.
     public func close() {
         guard isOpen else { return }
         isOpen = false
-        Darwin.close(fileDescriptor)
+        if greeting == nil { Darwin.close(fileDescriptor) }
     }
 }

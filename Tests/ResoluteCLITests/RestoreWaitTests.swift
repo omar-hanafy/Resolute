@@ -406,10 +406,23 @@ final class ReconnectingDisplays: DisplayControlling, @unchecked Sendable {
         #expect(SetCommand.askToKeep(isTerminal: false) == .revert)
     }
 
+    /// How long a test waits for a signal it sent its own process. A signal sent to the
+    /// process is taken by whichever thread runs next, which a busy Mac can put off, and one
+    /// taken after the test stopped catching it would end the whole test run. The wait ends
+    /// as soon as the signal is caught.
+    static let longEnoughForTheSignal: TimeInterval = 60
+
+    /// Sends this thread `number`, so its handler has run by the time this returns. For a
+    /// test that goes on at once, without waiting to see the signal caught: sent to the
+    /// process instead, it could be taken after the command stopped catching it.
+    static func signalThisThread(_ number: Int32) {
+        pthread_kill(pthread_self(), number)
+    }
+
     @Test(arguments: [SIGTERM, SIGHUP]) func terminationSignalsReachRecovery(number: Int32) {
         let event = Interrupts.process.catchingControlC {
             kill(getpid(), number)
-            return Interrupts.process.wait(2)
+            return Interrupts.process.wait(Self.longEnoughForTheSignal)
         }
         #expect(event == .interrupted)
     }
@@ -439,8 +452,105 @@ final class ReconnectingDisplays: DisplayControlling, @unchecked Sendable {
     @Test func catchesTheSignalWhileATrialIsUnderWay() {
         let caught = Interrupts.process.catchingControlC { () -> Interrupts.Event in
             kill(getpid(), SIGINT)
-            return Interrupts.process.wait(2)
+            return Interrupts.process.wait(Self.longEnoughForTheSignal)
         }
         #expect(caught == .interrupted)
+    }
+
+    /// A terminal that closed fails every write to it. The prompt still has to answer: the
+    /// mode on trial is undone only after it does.
+    @Test func aClosedTerminalAnswersThePromptWithRevert() throws {
+        let terminal = try Pseudoterminal()
+        defer { close(terminal.descriptor) }
+        close(terminal.window)
+        let start = ContinuousClock.now
+        let answer = SetCommand.askToKeep(
+            seconds: 5, input: terminal.descriptor, output: terminal.descriptor, isTerminal: true, interrupts: Interrupts()
+        )
+        #expect(answer == .revert)
+        #expect(ContinuousClock.now - start < .seconds(2))
+    }
+
+    /// Closing the terminal window during the prompt closes the terminal and sends SIGHUP.
+    /// The command has to live long enough to put the previous mode back.
+    @Test func closingTheTerminalDuringThePromptUndoesTheTrial() async throws {
+        let terminal = try Pseudoterminal()
+        defer { close(terminal.descriptor) }
+        let service = FakeDisplays([Sample.monitor])
+        let transcript = Transcript()
+        var context = transcript.context(service: service, isRoot: false, decision: .revert)
+        context.interrupts = .process
+        context.confirmHiddenMode = {
+            close(terminal.window)
+            Self.signalThisThread(SIGHUP)
+            return SetCommand.askToKeep(
+                seconds: 5, input: terminal.descriptor, output: terminal.descriptor, isTerminal: true, interrupts: .process
+            )
+        }
+        let result = await ResoluteCommand.execute(["set", "--mode-id", "90", "--allow-hidden", "-d", "dell"], in: context)
+        #expect(result.code == 0)
+        #expect(service.changes == [
+            .init(displayID: 2, modeID: 90, scope: .session), .init(displayID: 2, modeID: 1, scope: .session),
+        ])
+        #expect(transcript.output.hasPrefix("Kept the previous mode: 1920 × 1080"))
+    }
+
+    /// `resolute set … 2>&1 | tee log` sends the prompt to tee, and Ctrl-C ends tee as well.
+    /// Writing to the pipe nobody reads must not end the command before the trial is undone.
+    @Test func aReaderThatWentAwayDuringThePromptUndoesTheTrial() async throws {
+        var log: [Int32] = [-1, -1]
+        try #require(pipe(&log) == 0)
+        // Stands in for the keyboard, and stays silent.
+        var keyboard: [Int32] = [-1, -1]
+        try #require(pipe(&keyboard) == 0)
+        let (tee, prompt, input, unused) = (log[0], log[1], keyboard[0], keyboard[1])
+        defer { [prompt, input, unused].forEach { close($0) } }
+        let service = FakeDisplays([Sample.monitor])
+        var context = Transcript().context(service: service, isRoot: false, decision: .revert)
+        context.interrupts = .process
+        context.confirmHiddenMode = {
+            close(tee)
+            Self.signalThisThread(SIGINT)
+            return SetCommand.askToKeep(seconds: 5, input: input, output: prompt, isTerminal: true, interrupts: .process)
+        }
+        let result = await ResoluteCommand.execute(["set", "--mode-id", "90", "--allow-hidden", "-d", "dell"], in: context)
+        #expect(result.code == 0)
+        #expect(service.changes == [
+            .init(displayID: 2, modeID: 90, scope: .session), .init(displayID: 2, modeID: 1, scope: .session),
+        ])
+    }
+
+    /// Warnings and errors go out the same way, during a trial too.
+    @Test func writingToAClosedTerminalIsGivenUpQuietly() throws {
+        let terminal = try Pseudoterminal()
+        defer { close(terminal.descriptor) }
+        close(terminal.window)
+        Output.write("Waiting up to 15 s for someone at the display to keep it…\n", to: terminal.descriptor)
+        Output.write("", to: -1)
+    }
+
+    @Test func writesAllOfTheText() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(pipe(&ends) == 0)
+        defer { ends.forEach { close($0) } }
+        Output.write("Kept the previous mode.\n", to: ends[1])
+        var bytes = [UInt8](repeating: 0, count: 64)
+        let count = read(ends[0], &bytes, bytes.count)
+        #expect(String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self) == "Kept the previous mode.\n")
+    }
+}
+
+/// A terminal as a command has it, with the end its window holds: closing `window` is what
+/// closing the terminal window does to the command.
+struct Pseudoterminal {
+    let window: Int32
+    let descriptor: Int32
+
+    init() throws {
+        window = posix_openpt(O_RDWR | O_NOCTTY)
+        try #require(window >= 0)
+        try #require(grantpt(window) == 0 && unlockpt(window) == 0)
+        descriptor = open(String(cString: ptsname(window)), O_RDWR | O_NOCTTY)
+        try #require(descriptor >= 0)
     }
 }

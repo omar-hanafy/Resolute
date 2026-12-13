@@ -61,7 +61,8 @@ public enum Palette {
     /// `surface/warning-tint`: behind warnings and hidden modes.
     public static let surfaceWarningTint = Color(nsColor: NSPalette.surfaceWarningTint)
     /// Orange text, such as Unsaved and Hidden: darker than `Accents/Orange` in Light, so it
-    /// reads at 4.5:1 or more on light surfaces and the warning tint. Symbols stay orange.
+    /// reads at 4.5:1 or more on light surfaces and the warning tint, also on the greyer
+    /// window of macOS 14 and 15. Symbols stay orange.
     public static let warningText = Color(nsColor: NSPalette.warningText)
     /// `surface/accent-tint`: behind information, and the active preset.
     public static let surfaceAccentTint = Color(nsColor: NSPalette.surfaceAccentTint)
@@ -100,7 +101,7 @@ public enum NSPalette {
     public static var surfaceSidebarSelection: NSColor { dynamic(light: (0x000000, 0x14), dark: (0xFFFFFF, 0x1A)) }
     public static var surfaceGroup: NSColor { dynamic(light: (0x000000, 0x08), dark: (0xFFFFFF, 0x0A)) }
     public static var surfaceWarningTint: NSColor { dynamic(light: (0xFF8C29, 0x1F), dark: (0xFF9130, 0x29)) }
-    public static var warningText: NSColor { dynamic(light: (0x995900, 0xFF), dark: (0xFF9F0A, 0xFF)) }
+    public static var warningText: NSColor { dynamic(light: (0x8F5300, 0xFF), dark: (0xFF9F0A, 0xFF)) }
 
     /// The accent tint follows the person's accent color, at Figma's opacity.
     public static var surfaceAccentTint: NSColor {

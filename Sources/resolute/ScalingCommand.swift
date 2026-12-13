@@ -121,7 +121,10 @@ struct PlanSharpScaling: ParsableCommand, ContextCommand {
     /// row per size, two spaces in, its columns three and then four spaces apart.
     static func text(_ plan: SharpScalingPlan, display: Display) -> String {
         let header = "\(display.name) · \(plan.native.sizeText) panel · \(ScalingCommand.limitPhrase(plan.limit))"
-        let rows = plan.steps.map { step in [step.size.sizeText, "drawn at \(step.size.drawnText)", note(for: step, in: plan)] }
+        let current = display.currentMode.map { SharpSize($0) }
+        let rows = plan.steps.map { step in
+            [step.size.sizeText, "drawn at \(step.size.drawnText)", note(for: step, in: plan, current: current)]
+        }
         var widths = [0, 0]
         for row in rows {
             widths[0] = max(widths[0], row[0].count)
@@ -134,12 +137,15 @@ struct PlanSharpScaling: ParsableCommand, ContextCommand {
         return ([header] + lines).joined(separator: "\n")
     }
 
-    /// "text 60% larger", "same size as now", or why the size is left out.
-    static func note(for step: SharpScalingPlan.Step, in plan: SharpScalingPlan) -> String {
+    /// "text 60% larger" than at the panel's own size, "same size as now" for the size the
+    /// display uses, "the panel’s own size" when that is another one, or why the size is
+    /// left out. The app's sheet says the same.
+    static func note(for step: SharpScalingPlan.Step, in plan: SharpScalingPlan, current: SharpSize?) -> String {
         guard step.fits else {
             return plan.limit.isTooWide(step.size) ? "left out: wider than this Mac draws" : "left out: taller than this Mac draws"
         }
-        return step.size == plan.native ? "same size as now" : "text \(step.textLarger)% larger"
+        if step.size == current { return "same size as now" }
+        return step.textLarger > 0 ? "text \(step.textLarger)% larger" : "the panel’s own size"
     }
 
     static func json(_ plan: SharpScalingPlan, display: Display) -> String {
@@ -170,8 +176,9 @@ struct TurnOnSharpScaling: AsyncParsableCommand, ContextCommand {
         discussion: """
             Backs up the override file first and keeps its other entries. The sizes appear after the display reconnects \
             or the Mac restarts.
-            With --switch the display moves to the sharp version of its size once macOS offers it: now if it does already, \
-            otherwise the Resolute app switches when the display is back, or run this again then.
+            With --switch the display moves to the sharp version of its size once macOS offers it: now if it does already. \
+            Otherwise the Resolute app switches when the display is back, if it still uses the same resolution then, or run \
+            this again then.
             """
     )
 
@@ -214,13 +221,24 @@ struct TurnOnSharpScaling: AsyncParsableCommand, ContextCommand {
         let switchTo = switchWhenReady
             ? SharpScalingPlan.switchTarget(from: display.currentMode, among: chosen, native: plan.native)
             : nil
+        // A switch macOS can make already is made below, by this command. One it can't make
+        // yet goes on record with the sizes, for the app to make once the display is back.
+        let deferred = switchTo.flatMap { size in
+            SharpScalingStatus.sharpMode(for: size, on: display, keeping: display.currentMode) == nil ? size : nil
+        }
         // Nothing to change needs no administrator rights, so check before asking for them.
-        let preview = try SharpScalingSetup(file: store.editableFile(for: key), sizes: chosen, offered: [], switchTo: switchTo, now: Date())
+        // The sizes decide: with these saved already, the switch on record stays as it is,
+        // since a later switch is not worth a password and running this again makes it.
+        let file = try store.editableFile(for: key)
+        let saved = try SharpScalingRecord(in: file.override)
+        let preview = try SharpScalingSetup(
+            file: file, sizes: chosen, offered: [], switchTo: saved?.switchTo, switchFrom: saved?.switchFrom, now: Date()
+        )
         var wrote: SharpScalingSetup?
         if preview.hasChanges {
             let writer = SharpScalingWriter(store: store, installer: try location.installer(in: context))
             let setup = try await location.withLock(in: context) {
-                try await writer.turnOn(for: display, sizes: chosen, switchTo: switchTo)
+                try await writer.turnOn(for: display, sizes: chosen, switchTo: deferred)
             }
             if setup.hasChanges { wrote = setup }
         }
@@ -380,7 +398,12 @@ struct TurnOffSharpScaling: AsyncParsableCommand, ContextCommand {
 struct ShowSharpScalingStatus: ParsableCommand, ContextCommand {
     static let configuration = CommandConfiguration(
         commandName: "status",
-        abstract: "Say whether Sharp Scaling is on for a display, and which sizes macOS accepted."
+        abstract: "Say whether Sharp Scaling is on for a display, and which sizes macOS accepted.",
+        discussion: """
+            macOS reads the override file when the display connects, which this command can't see. Saved sizes that macOS \
+            doesn't offer count as waiting until it offers one it didn't offer before, or the Mac has restarted; after \
+            that they count as skipped. The Resolute app sees the display reconnect and tells at once.
+            """
     )
 
     @OptionGroup var target: DisplayOptions

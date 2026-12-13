@@ -34,6 +34,19 @@ import Testing
         try #require(page.presets.first { $0.name == name })
     }
 
+    /// The page names the command that applies a preset. A line must not end inside it: at
+    /// the window's own width "<name>." wrapped onto a line by itself. The words are the
+    /// same as before, joined by no-break spaces.
+    @Test func keepsTheApplyCommandOnOneLine() {
+        let command = "resolute\u{A0}preset\u{A0}apply\u{A0}<name>"
+        #expect(PresetsPage.applyCommand == command)
+        #expect(PresetsPage.description.hasSuffix("its shortcut, or \(command)."))
+        let words = "A preset remembers the mode of every display. Apply one from the panel, the Dock, "
+            + "its shortcut, or resolute preset apply <name>."
+        let shown = PresetsPage.description.replacingOccurrences(of: "\u{A0}", with: " ")
+        #expect(shown == words)
+    }
+
     @Test func listsThePresetsInTheirSavedOrderWithTheActiveOne() throws {
         #expect(page.presets.map(\.name) == ["Coding", "Presenting", "Gaming"])
         #expect(page.presets.map(page.isActive) == [true, false, false])
@@ -58,6 +71,18 @@ import Testing
         #expect(page.presets.map(\.name) == ["Coding", "Presenting", "Gaming", "Desk"])
         // The new preset is the setup as it is now, so it is active with Coding.
         #expect(page.isActive(try preset("Desk")))
+    }
+
+    /// The page says which display a new preset left out, then asks for the preset's name.
+    @Test func saysWhichDisplayANewPresetLeftOutBeforeAskingForItsName() throws {
+        let dell = FakeDisplayService.dell
+        let hidden = try #require(dell.modes.first { $0.origin == .hidden })
+        try service.apply(modeID: hidden.modeID, to: dell.id, scope: .session)
+
+        page.newPresetFromCurrentSetup()
+        #expect(errors.titles == ["“New Preset” was saved without DELL U2723QE"])
+        #expect(page.renaming?.name == "New Preset")
+        #expect(page.renaming?.displays.map(\.display.name) == ["Built-in Retina Display"])
     }
 
     @Test func renamesKeepingThePresetsPlaceAndShortcut() throws {

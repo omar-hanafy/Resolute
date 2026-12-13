@@ -102,10 +102,10 @@ struct CommandLineToolRow: View {
                         .disabled(model.isWorking)
                 }
                 .symbol(.checkmarkCircleFill, color: Palette.green)
-            case .notInstalled, .unavailable:
-                FormRow("Install the resolute command", help: installHelp) {
+            case .notInstalled, .unavailable, .temporaryApp:
+                FormRow("Install the resolute command", help: Self.installHelp(model.status)) {
                     FormRowButton("Install…") { Task { await model.install() } }
-                        .disabled(model.isWorking || model.status == .unavailable)
+                        .disabled(model.isWorking || model.status != .notInstalled)
                 }
             case .occupied(let path):
                 FormRow("Another resolute is installed", help: "\(path) isn’t Resolute’s, so Resolute leaves it alone.") {
@@ -122,10 +122,19 @@ struct CommandLineToolRow: View {
         }
     }
 
-    private var installHelp: String {
-        model.status == .unavailable
-            ? "Available when Resolute runs from its app in Applications."
-            : "Links resolute into /usr/local/bin for Terminal, scripts and agents."
+    /// Under Install the resolute command: what installing does, or why it can't be done
+    /// from where Resolute runs.
+    static func installHelp(_ status: CommandLineTool.Status) -> String {
+        switch status {
+        case .unavailable:
+            "Available when Resolute runs from its app in Applications."
+        case .temporaryApp(.translocated):
+            "Available once Resolute is in Applications: macOS runs this copy from a temporary place."
+        case .temporaryApp:
+            "Available once Resolute is in Applications: this copy runs from a disk image."
+        case .notInstalled, .installed, .occupied:
+            "Links resolute into /usr/local/bin for Terminal, scripts and agents."
+        }
     }
 }
 

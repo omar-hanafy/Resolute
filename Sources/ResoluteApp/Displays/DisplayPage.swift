@@ -108,6 +108,8 @@ private struct PageBody: View {
     }
 
     private func refreshEditor() {
+        // The Resolution tab has no draft, but what it says of Sharp Scaling is in the file.
+        model.sharpScaling.reload()
         guard tab != .resolution else { return }
         editors.refresh(key)
     }

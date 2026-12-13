@@ -300,19 +300,32 @@ final class CustomResolutionsModel {
     /// Told after a save, removal or restore wrote the file, so what reads it (the panel's
     /// pictures, the window's header and sidebar) reads it again.
     @ObservationIgnored var didWrite: (@MainActor () -> Void)?
+    /// What to call a display that is not connected, given the name its override file gives
+    /// it, nil when the file names none.
+    @ObservationIgnored private let nameWhenAway: @MainActor (OverrideKey, String?) -> String
 
+    /// `nameWhenAway` names a display that is not connected, from the name its override file
+    /// gives it (nil when it gives none). The window's editors pass the rule its page's header
+    /// follows, which also knows the name History recorded, so the sheets and questions here
+    /// call the display what the page does. Without one, the file's name or the display's IDs.
     init(
         service: any DisplayControlling,
         store: OverrideStore = OverrideStore(),
         installer: OverrideInstaller = .privileged,
         icons: DisplayIcons = .system,
-        pinnedTo key: OverrideKey? = nil
+        pinnedTo key: OverrideKey? = nil,
+        nameWhenAway: (@MainActor (OverrideKey, String?) -> String)? = nil
     ) {
         self.service = service
         self.store = store
         self.installer = installer
         self.icons = icons
         pinnedKey = key
+        if let nameWhenAway {
+            self.nameWhenAway = nameWhenAway
+        } else {
+            self.nameWhenAway = { key, listed in listed ?? AppModel.fallbackName(for: key) }
+        }
         reloadTargets()
     }
 
@@ -448,13 +461,12 @@ final class CustomResolutionsModel {
             result.append(Target(key: key, name: display.name, isConnected: true, hasOverride: installed.contains(key)))
         }
         for key in installed where seen.insert(key).inserted {
-            let name = (try? store.installedOverride(for: key))?.productName
-                ?? "Display \(String(key.vendorID, radix: 16)):\(String(key.productID, radix: 16))"
+            let name = nameWhenAway(key, (try? store.installedOverride(for: key))?.productName)
             result.append(Target(key: key, name: name, isConnected: false, hasOverride: true))
         }
         // A pinned editor's display stays, connected or not.
         if let pinnedKey, !result.contains(where: { $0.key == pinnedKey }) {
-            let name = targets.first { $0.key == pinnedKey }?.name ?? AppModel.fallbackName(for: pinnedKey)
+            let name = targets.first { $0.key == pinnedKey }?.name ?? nameWhenAway(pinnedKey, nil)
             result.append(Target(key: pinnedKey, name: name, isConnected: false, hasOverride: installed.contains(pinnedKey)))
         }
         // Keep unsaved work and an unresolved file decision visible after unplugging.

@@ -42,7 +42,7 @@ struct SetCommand: ParsableCommand, ContextCommand {
         discussion: """
             A person must keep a hidden mode before its trial ends, or the previous mode comes back. When the \
             Resolute app is running, it asks on the display; otherwise type y in an interactive terminal within \
-            15 seconds. A kept hidden mode lasts until you log out.
+            15 seconds. A command an agent runs is kept only in the app. A kept hidden mode lasts until you log out.
             """
     ))
     var allowHidden = false
@@ -127,6 +127,11 @@ struct SetCommand: ParsableCommand, ContextCommand {
         // A person keeps a hidden mode: at the display when the app is there to ask, else in
         // this terminal. With nobody to ask, nothing changes.
         let asker = mode.origin == .hidden ? try Self.asker(in: context) : nil
+        // The app is let go of only once the trial is over, the previous mode back when it
+        // was not kept: until then it tells no other command it may switch.
+        defer {
+            if case .app(let greeting) = asker { greeting.close() }
+        }
         // Hidden modes are tried for the session, and a person keeps one until logout at
         // most; --session only limits how long a listed mode lasts.
         let trial = session || mode.origin == .hidden
@@ -138,9 +143,9 @@ struct SetCommand: ParsableCommand, ContextCommand {
             // Until the trial is over, Ctrl-C answers it rather than leaving the mode in place.
             try context.interrupts.catchingControlC {
                 var request: ConfirmHiddenModeRequest?
-                if case .app(_, let trialSeconds) = asker {
+                if case .app(let greeting) = asker {
                     let asked = ConfirmHiddenModeRequest(
-                        display: display, trying: mode, previous: display.currentMode, trialSeconds: trialSeconds,
+                        display: display, trying: mode, previous: display.currentMode, trialSeconds: greeting.ready.trialSeconds,
                         requester: context.requester()
                     )
                     context.writeError("Trying \(asked.mode) on \(display.name) (hidden mode).")
@@ -329,8 +334,8 @@ struct SetCommand: ParsableCommand, ContextCommand {
         let originalFlags = fcntl(input, F_GETFL)
         guard originalFlags >= 0, fcntl(input, F_SETFL, originalFlags | O_NONBLOCK) == 0 else { return .revert }
         defer { _ = fcntl(input, F_SETFL, originalFlags) }
-        let prompt = FileHandle(fileDescriptor: output, closeOnDealloc: false)
-        prompt.write(Data("Keep this display mode? Type y and press Return within \(seconds) seconds; anything else reverts: ".utf8))
+        // Nothing here may end the process: the mode on trial is undone only after this returns.
+        Output.write("Keep this display mode? Type y and press Return within \(seconds) seconds; anything else reverts: ", to: output)
         // Ctrl-C is "no": the trial must be undone, which ending the process would not do.
         let deadline = ContinuousClock.now + .seconds(seconds)
         var bytes: [UInt8] = []
@@ -350,7 +355,7 @@ struct SetCommand: ParsableCommand, ContextCommand {
             guard bytes.count < 128 else { break }
             bytes.append(byte)
         }
-        prompt.write(Data("\n".utf8))
+        Output.write("\n", to: output)
         return .revert
     }
 }
@@ -360,8 +365,10 @@ struct SetCommand: ParsableCommand, ContextCommand {
 extension SetCommand {
     /// Who keeps or reverts a hidden mode on trial.
     enum Asker {
-        /// The app's dialog on the display being tried, which counts down `trialSeconds`.
-        case app(AgentChannelClient, trialSeconds: Int)
+        /// The app's dialog on the display being tried, which counts down the trial length
+        /// the app's greeting gave. The greeting's connection is kept until the command
+        /// asks, so the app lets no other command switch meanwhile.
+        case app(Greeting)
         /// The prompt in this terminal.
         case terminal
     }
@@ -390,17 +397,33 @@ extension SetCommand {
 
     /// Finds who can keep a hidden mode, before anything changes: the app when it says
     /// hello, else the terminal. Throws when there is neither.
+    ///
+    /// The terminal is the person's only when a person runs the command. One an agent runs
+    /// is never asked there, whatever its terminal: the agent would be the one to type y,
+    /// and it can't see the screen. Only the app's dialog on the display keeps its mode.
     static func asker(in context: CommandContext) throws -> Asker {
         var appProblem: String?
         if let app = context.app {
-            switch app.checkApp() {
-            case .ready(let ready): return .app(app, trialSeconds: ready.trialSeconds)
-            case .notRunning: break
+            let (status, greeting) = app.greet()
+            if let greeting { return .app(greeting) }
+            switch status {
+            case .ready, .notRunning: break
             case .unavailable(let reason): appProblem = reason
             case .refused(let reason):
                 // The person's choice in Resolute holds in a terminal too.
                 throw ResoluteError.usage("\(reason) No display settings changed.")
+            case .busy(let reason):
+                // Nor is the terminal asked: a switch now would go over the mode that
+                // question is about, and its revert would put back a mode nobody kept.
+                throw ResoluteError.appBusy(reason)
             }
+        }
+        if let agent = context.requester().agent {
+            throw ResoluteError.usage(appProblem.map {
+                "A person must keep a hidden mode, but the Resolute app can't ask right now: \($0) "
+                    + "\(agent) can't keep one from the terminal. No display settings changed."
+            } ?? "A person must keep a hidden mode: open the Resolute app, which asks on the display. "
+                + "\(agent) can't keep one from the terminal. No display settings changed.")
         }
         guard context.canConfirmHiddenMode else {
             throw ResoluteError.usage(appProblem.map {
@@ -416,8 +439,8 @@ extension SetCommand {
     }
 
     static func ask(_ asker: Asker, about request: ConfirmHiddenModeRequest?, in context: CommandContext) -> Answer {
-        guard case .app(let app, _) = asker, let request else { return askInTerminal(context) }
-        return askApp(app, request, in: context)
+        guard case .app(let greeting) = asker, let request else { return askInTerminal(context) }
+        return askApp(greeting, request, in: context)
     }
 
     static func askInTerminal(_ context: CommandContext) -> Answer {
@@ -434,16 +457,18 @@ extension SetCommand {
     /// Asks the app to show its dialog on the display, then waits for a person's answer, the
     /// end of the trial or Ctrl-C, whichever comes first. Anything but a person's Keep
     /// reverts; the app is told when its dialog is no longer needed.
-    static func askApp(_ app: AgentChannelClient, _ request: ConfirmHiddenModeRequest, in context: CommandContext) -> Answer {
+    static func askApp(_ greeting: Greeting, _ request: ConfirmHiddenModeRequest, in context: CommandContext) -> Answer {
+        let app = greeting.client
         let noAnswer = "no answer in \(request.trialSeconds) s"
-        // Ctrl-C during the switch: the mode goes back without a dialog.
+        // Ctrl-C during the switch: the mode goes back without a dialog. The app is let go
+        // of after that, with the trial.
         guard context.interrupts.wait(0) != .interrupted else { return .reverted("interrupted") }
         let pending: PendingAnswer
         do {
-            pending = try app.ask(request)
+            pending = try greeting.ask(request)
         } catch {
-            // The app quit after it said hello.
-            guard context.canConfirmHiddenMode else {
+            // The app quit after it said hello. Only a person's own terminal is asked instead.
+            guard context.canConfirmHiddenMode, context.requester().agent == nil else {
                 return .reverted("the Resolute app could not ask: \(error.localizedDescription)")
             }
             context.writeError("The Resolute app can't ask right now: \(error.localizedDescription) Asking here instead.")

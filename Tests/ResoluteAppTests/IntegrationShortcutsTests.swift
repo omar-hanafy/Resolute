@@ -371,6 +371,17 @@ import Testing
     // MARK: - The intents
 
     /// Each intent's description is the one Shortcuts shows: it witnesses the protocol's.
+    /// Only Open Resolute needs Resolute in front; the others change a display from the
+    /// background, where the person stays in the app they are in.
+    @Test func onlyOpenResoluteBringsTheAppToTheFront() {
+        #expect(OpenResoluteIntent.openAppWhenRun)
+        #expect(!ApplyPresetIntent.openAppWhenRun)
+        #expect(!SetResolutionIntent.openAppWhenRun)
+        #expect(!SetRefreshRateIntent.openAppWhenRun)
+        #expect(!MirrorDisplaysIntent.openAppWhenRun)
+        #expect(!GetDisplaysIntent.openAppWhenRun)
+    }
+
     @Test func intentsDescribeThemselves() {
         func description<Intent: AppIntent>(_: Intent.Type) -> IntentDescription? { Intent.description }
         #expect(description(ApplyPresetIntent.self) != nil)
@@ -388,8 +399,12 @@ import Testing
         let earlier = IntentHost.appModel
         defer { IntentHost.appModel = earlier }
         IntentHost.appModel = nil
-        await #expect(throws: ShortcutError.notReady) {
+        // Not `#expect(throws:)`: Swift 6.0 can't pass its closure from the main actor.
+        do {
             _ = try await IntentHost.readyModel(waitingUpTo: .milliseconds(10))
+            Issue.record("An intent was answered before the app had made its model")
+        } catch {
+            #expect(error as? ShortcutError == .notReady)
         }
         let model = model
         Task { @MainActor in IntentHost.appModel = model }

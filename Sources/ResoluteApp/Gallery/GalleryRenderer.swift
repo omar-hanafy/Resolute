@@ -104,13 +104,25 @@ enum GalleryRenderer {
             FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
             return 1
         }
+        return capture(scenes, into: directory, appearances: appearances) { WindowCapture.capture($0, to: $1) }
+    }
+
+    /// Captures each scene in each appearance with `capture`, which returns 0 for a PNG it
+    /// wrote. Stops at once when one says Screen Recording is off: without it every capture
+    /// fails, and there are hundreds.
+    static func capture(
+        _ scenes: [GalleryScene], into directory: URL, appearances: [Appearance],
+        with capture: (NSWindow, URL) -> Int32
+    ) -> Int32 {
         var failures = 0
         for scene in scenes {
             for appearance in appearances {
                 let window = makeWindow(for: scene, appearance: appearance)
                 let url = directory.appending(path: "\(scene.id).\(appearance.rawValue).png")
-                if WindowCapture.capture(window, to: url) != 0 { failures += 1 }
+                let status = capture(window, url)
                 window.orderOut(nil)
+                if status == WindowCapture.noPermission { return status }
+                if status != 0 { failures += 1 }
             }
         }
         return failures == 0 ? 0 : 1

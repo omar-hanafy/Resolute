@@ -96,11 +96,13 @@ enum MainMenu {
 
     /// The Go menu: each connected display (⌘1 to ⌘9 in the panel's order), the displays that
     /// are not connected but have an override, then Presets and History, as the window's
-    /// sidebar lists them.
+    /// sidebar lists them. A display that is not connected has the name its page and the
+    /// sidebar give it, which `history` may know when its override file names none.
     static func fillGoMenu(
         _ menu: NSMenu,
         displays: [Display],
         notConnected: [AppModel.OverrideTarget],
+        history: [HistoryEntry] = [],
         handler: MainMenuHandler?
     ) {
         menu.removeAllItems()
@@ -108,11 +110,24 @@ enum MainMenu {
             menu.addItem(goItem(display.name, .display(.id(display.id)), handler, key: index < 9 ? "\(index + 1)" : ""))
         }
         for target in notConnected {
-            menu.addItem(goItem(target.name, .display(.overrideKey(target.key)), handler))
+            let name = DisplayPagePresentation.notConnectedName(for: target.key, listed: target.name, history: history)
+            menu.addItem(goItem(name, .display(.overrideKey(target.key)), handler))
         }
         if menu.numberOfItems > 0 { menu.addItem(.separator()) }
         menu.addItem(goItem("Presets", .presets, handler))
         menu.addItem(goItem("History", .history, handler))
+    }
+
+    /// The item of `menu`, or of a menu under it, whose key equivalent is `shortcut`: what a
+    /// shortcut that works from anywhere would take the keys from. A hidden item counts only
+    /// when its key equivalent still works.
+    static func item(using shortcut: KeyShortcut, in menu: NSMenu) -> NSMenuItem? {
+        for item in menu.items {
+            if let submenu = item.submenu, let found = self.item(using: shortcut, in: submenu) { return found }
+            guard !item.isHidden || item.allowsKeyEquivalentWhenHidden else { continue }
+            if KeyShortcut(keyEquivalentOf: item) == shortcut { return item }
+        }
+        return nil
     }
 
     private static func goItem(_ title: String, _ route: AppRoute, _ handler: MainMenuHandler?, key: String = "") -> NSMenuItem {
@@ -173,7 +188,9 @@ final class MainMenuHandler: NSObject, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        MainMenu.fillGoMenu(menu, displays: model.displays, notConnected: model.notConnectedTargets, handler: self)
+        MainMenu.fillGoMenu(
+            menu, displays: model.displays, notConnected: model.notConnectedTargets, history: model.historyEntries, handler: self
+        )
     }
 }
 

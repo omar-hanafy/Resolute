@@ -6,7 +6,8 @@ import AppKit
 @MainActor
 final class ActivationPolicyController {
     private(set) var policy: NSApplication.ActivationPolicy = .accessory
-    private var openWindows: Set<ObjectIdentifier> = []
+    /// The open windows by identity, held weakly: the controller only follows them.
+    private var openWindows: [ObjectIdentifier: OpenWindow] = [:]
     private var tokens: [ObjectIdentifier: NotificationToken] = [:]
     private let apply: @MainActor (NSApplication.ActivationPolicy) -> Void
 
@@ -18,17 +19,28 @@ final class ActivationPolicyController {
     /// A window is about to show: the Dock icon and ⌘Tab come first, so the window opens
     /// in front, with Resolute's menu bar.
     func windowWillOpen(_ window: NSWindow) {
-        openWindows.insert(ObjectIdentifier(window))
+        openWindows[ObjectIdentifier(window)] = OpenWindow(window: window)
         update()
     }
 
     func windowDidClose(_ window: NSWindow) {
-        openWindows.remove(ObjectIdentifier(window))
+        openWindows[ObjectIdentifier(window)] = nil
         update()
     }
 
-    /// Follows a window this controller is not told about, such as the Custom Resolutions
-    /// editor: it counts from now until it closes.
+    /// The windows that are open now, the Resolute window and Welcome alike, minimized ones
+    /// included: what ⌘Q closes instead of quitting.
+    var windows: [NSWindow] {
+        openWindows.values.compactMap(\.window)
+    }
+
+    /// Asks every open window to close, as its close button does, so a page can ask first.
+    func closeWindows() {
+        for window in windows { window.performClose(nil) }
+    }
+
+    /// Follows a window this controller is not told about, such as Welcome: it counts from
+    /// now until it closes.
     func track(_ window: NSWindow) {
         let id = ObjectIdentifier(window)
         if tokens[id] == nil {
@@ -47,4 +59,9 @@ final class ActivationPolicyController {
         policy = wanted
         apply(wanted)
     }
+}
+
+/// A window that is open, without keeping it alive.
+private struct OpenWindow {
+    weak var window: NSWindow?
 }

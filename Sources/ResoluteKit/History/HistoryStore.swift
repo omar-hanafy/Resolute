@@ -14,6 +14,10 @@ public struct HistoryStore: Sendable {
     /// A prune waits until the oldest entry is this much older than `retention`, so the file
     /// is rewritten about once a day rather than on every change.
     static let pruneSlack: TimeInterval = 24 * 60 * 60
+    /// How far apart the dates of two lines can be the wrong way round with a clock that
+    /// only runs forward: a change reads the clock, then waits its turn to append, for up to
+    /// the 2 seconds of `lockTimeout`, and a busy Mac adds to that.
+    static let outOfOrderAllowance: TimeInterval = 5
     static let lockFileName = "history.lock"
     /// Longer than any entry: a first line without a newline this far in is not one.
     static let longestLine = 64 * 1024
@@ -49,19 +53,71 @@ public struct HistoryStore: Sendable {
     // MARK: - Reading
 
     /// The entries of the last 7 days, newest first. Lines that can't be read, such as a
-    /// line cut short or one a newer Resolute wrote, are skipped.
+    /// line cut short or one a newer Resolute wrote, are skipped. An entry whose date the
+    /// order of the lines contradicts, because the clock was set since, has the date
+    /// `settledDates` gives it, so sorting by date agrees with the file everywhere.
     public func entries() throws -> [HistoryEntry] {
         guard let data = try contents() else { return [] }
-        let cutoff = now().addingTimeInterval(-Self.retention)
+        let now = self.now()
+        let cutoff = now.addingTimeInterval(-Self.retention)
         let decoder = JSONDecoder()
+        // A line a newer Resolute wrote has its place in the order too.
+        var lines: [(date: Date, entry: HistoryEntry?)] = []
+        for line in Self.completeLines(of: data) {
+            if let entry = try? decoder.decode(HistoryEntry.self, from: line) {
+                lines.append((entry.date, entry))
+            } else if let date = Self.envelopeDate(line) {
+                lines.append((date, nil))
+            }
+        }
+        let dates = Self.settledDates(lines.map(\.date), now: now)
         var read: [(line: Int, entry: HistoryEntry)] = []
-        for (number, line) in Self.completeLines(of: data).enumerated() {
-            guard let entry = try? decoder.decode(HistoryEntry.self, from: line), entry.date >= cutoff else { continue }
+        for (number, line) in lines.enumerated() {
+            guard var entry = line.entry, dates[number] >= cutoff else { continue }
+            entry.date = dates[number]
             read.append((number, entry))
         }
         // Processes append as their changes end, so a line can be a moment out of order.
         read.sort { $0.entry.date != $1.entry.date ? $0.entry.date > $1.entry.date : $0.line > $1.line }
         return read.map(\.entry)
+    }
+
+    /// The dates to read lines by, given the `dates` they hold, oldest line first. Lines are
+    /// appended as changes end, so their order is the order of the changes, and a date that
+    /// says otherwise by more than `outOfOrderAllowance` comes from a clock that was set since:
+    /// - A date after `now` is wrong for sure. It reads as the date of the next line whose
+    ///   date has passed, since the change ended before that one. With no such line after it,
+    ///   nothing says when it ended, and it keeps its date.
+    /// - Of two dates that have passed, either may be the wrong one. The earlier line is
+    ///   believed, and a line dated before one appended ahead of it reads as that one's date.
+    ///   Believing the later line would move every change before it back with it, so one
+    ///   change recorded while the clock was far behind would take 7 days of History out.
+    static func settledDates(_ dates: [Date], now: Date) -> [Date] {
+        var settled = dates
+        // No line is older than one appended before it.
+        func settleOrder(of indices: [Int]) {
+            var latest: Date?
+            for index in indices {
+                if let reached = latest, dates[index] < reached.addingTimeInterval(-outOfOrderAllowance) {
+                    settled[index] = reached
+                } else {
+                    latest = max(latest ?? dates[index], dates[index])
+                }
+            }
+        }
+        let passed = dates.indices.filter { dates[$0] <= now }
+        settleOrder(of: passed)
+        var next: Date?
+        for index in dates.indices.reversed() {
+            if dates[index] <= now {
+                next = settled[index]
+            } else if let next {
+                settled[index] = next
+            }
+        }
+        // The lines after the last date that has passed keep their dates, in their order.
+        settleOrder(of: dates.indices.filter { $0 > passed.last ?? -1 })
+        return settled
     }
 
     /// The entries of the last 7 days in `filter`, newest first, at most `limit` of them.
@@ -128,12 +184,14 @@ public struct HistoryStore: Sendable {
     }
 
     /// Whether the file has grown past its cap or its first, oldest line is well past 7 days.
+    /// A first line dated after now says nothing of its age, so the whole file is looked at.
     private func needsPruning(_ file: Int32, size: Int, path: String) throws -> Bool {
         if size > maximumFileSize { return true }
         let start = try Self.read(file, from: 0, count: Self.longestLine, path: path)
         guard let newline = start.firstIndex(of: 0x0A) else { return true }
         guard let date = Self.envelopeDate(start[start.startIndex..<newline]) else { return true }
-        return date < now().addingTimeInterval(-Self.retention - Self.pruneSlack)
+        let now = self.now()
+        return date < now.addingTimeInterval(-Self.retention - Self.pruneSlack) || date > now
     }
 
     /// Writes the lines worth keeping to a new file and renames it over the old one, so a
@@ -150,10 +208,15 @@ public struct HistoryStore: Sendable {
             defer { close(file) }
             data = try Self.read(file, from: 0, path: folder.path)
         }
-        let cutoff = now().addingTimeInterval(-Self.retention)
-        var kept = Self.completeLines(of: data).filter { line in
-            Self.envelopeDate(line).map { $0 >= cutoff } ?? false
+        let now = self.now()
+        let cutoff = now.addingTimeInterval(-Self.retention)
+        // By the dates the lines are read by, so a date from a clock that was ahead goes with
+        // the changes made after it, and one from a clock that was behind stays with them.
+        let dated = Self.completeLines(of: data).compactMap { line in
+            Self.envelopeDate(line).map { (line: line, date: $0) }
         }
+        let dates = Self.settledDates(dated.map(\.date), now: now)
+        var kept = zip(dated, dates).filter { $1 >= cutoff }.map { line, _ in line.line }
         let target = maximumFileSize * 3 / 4
         var size = kept.reduce(0) { $0 + $1.count + 1 }
         var dropped = 0

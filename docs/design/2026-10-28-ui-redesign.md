@@ -125,7 +125,8 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
 - **Presets.** A mode for every display (and mirroring), applied from the panel, the Dock,
   a shortcut, or `resolute preset apply`. Listed modes only.
 - **History.** Every switch from the panel, menu, window, Dock, command line and agents,
-  kept 7 days, with Undo. The command line writes it too.
+  kept 7 days, with Undo. The command line writes it too. Its order is the order the
+  changes ended in, also after the clock was set: the file's lines say so, not their dates.
 - **Picture & Name.** A picture ("skin") and name written to the display's override
   file with its custom resolutions.
 - **Sharp Scaling.** Retina-style sizes for standard 1080p and 1440p monitors, written to
@@ -156,8 +157,15 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
 - **Agents.** `resolute set --allow-hidden` asks the app over the agent channel; the app shows
   the trial dialog naming the agent, and only a person can keep. Settings › Command Line &
   Agents › Don't allow turns the command away at `hello`, before anything changes, and turns
-  a request away too. While a request's dialog is up, the app starts no trial of its own
-  (an Undo that needs one says so), and the other way round. A command killed with its dialog up has its previous mode put
+  a request away too. While a command's trial is under way, the app starts no trial of its own
+  (an Undo that needs one says so), and the other way round. A command switches before it
+  asks, so `hello` also turns it away, as busy, while any Keep/Revert question is up or on
+  its way: another command's, the app's own, or a switch the app is making. A command that
+  heard `ready` keeps its connection through its whole trial: while it switches, while it
+  is asked about, and after the answer until its previous mode is back when it was not
+  kept. No other command hears `ready` meanwhile, nor while the app is still putting a
+  killed command's mode back, and the app starts no trial of its own. Otherwise the second
+  mode would go over the one on trial, and its revert would put back a mode nobody kept. A command killed with its dialog up has its previous mode put
   back for the session, as its own revert would: else the display's default mode, never the
   mode on trial, and a display that is away is waited for as the app's own trials are.
   History says how its trial ended.
@@ -169,14 +177,46 @@ their Figma nodes. Compare each with its Figma frame in both appearances.
   countdown, it would let a request from `resolute` put up a second question.
 - **Every trial in History.** A trial whose display went dark is recorded once its revert
   stops waiting, however that ends: the display back, Stop Waiting, given up, replaced by
-  a new choice or a preset, or Resolute quitting. A display that takes the ID of one still
-  away keeps that one's revert waiting. Undo from a notification follows the panel's rule:
+  a new choice or a preset, or Resolute quitting. A waiting revert goes first when a new
+  mode is chosen, and the new switch is recorded, and asked about, from the mode that
+  revert put back; a revert the new choice replaced instead is recorded as the display
+  changing during the trial, since its previous mode never came back. A display that takes
+  the ID of one still away keeps that one's revert waiting. Undo from a notification follows the panel's rule:
   not once the display was changed again.
 - **One override write at a time.** Custom Resolutions, Picture & Name and Sharp Scaling
   each ask for the administrator password; while one write is under way the others write
   nothing and say why, and quitting is refused.
+- **Sharp Scaling's switch.** "Switch to the sharp … when it's ready" goes on record in the
+  override file with the display it was asked for (its serial number), the mode that
+  display used, and the user who asked. The app makes the switch once the display offers
+  the sizes, on that display and only while it still uses that mode: another listed mode
+  means the person chose since, and the switch is left for good. The file is there for
+  every user of the Mac, each with display settings of their own, so another user's
+  Resolute leaves the switch alone. A hidden mode, on trial or kept until logout, says
+  nothing either way, and neither does the mode of a display in a mirror set, so the
+  switch waits, as it does for the answer while a request from `resolute` has its
+  question up. Identical displays share one override file; when nothing tells them apart
+  neither is switched, and each page offers the sharp size instead.
+  `resolute scaling on --switch` saves the switch only when macOS can't make it yet; one
+  the command made itself shows in History, which the app reads before making its own.
+- **Sharp Scaling's state is the file.** `resolute scaling` and the window's editors write
+  the same override files, so the app reads Sharp Scaling's state again with the displays
+  (`AppModel.refresh`): when the panel or the window opens, when a display page comes back
+  into use, and after the window's editors write one. Add N Sizes… writes also when the
+  sizes are saved already and only the switch differs, so the choice in the sheet is never
+  dropped; the command line leaves the switch on record alone in that case and switches
+  when run again.
 - **All Modes and the keyboard.** Choosing a row switches the display, so ↑ and ↓ only
   highlight a row and Return or Space chooses it (`DataTable(choosesWithReturn:)`).
+- **Shortcuts that work from anywhere.** The recorder takes every key while it records, ⌘W
+  and ⌘Q included, and a recorded shortcut is taken before the app in front sees its keys. So
+  a key is recorded only with Control or Option: Command alone, or with Shift, is an app's
+  command (function keys excepted). A key equivalent of Resolute's own menus is refused too,
+  read from the menu as it is built, and so is a shortcut macOS has turned on
+  (`CopySymbolicHotKeys`); each refusal says what has the keys. Menu key equivalents are
+  compared by a key's place on a US keyboard, as shortcuts name their keys. Recording ends
+  when the recorder's window closes or loses the keyboard, and the view that takes the keys
+  holds the pause of the other shortcuts, so they can't stay paused.
 - **What Settings can't promise.** The JSON row says most commands take `--json` (`mirror`
   and the commands that write overrides or Sharp Scaling don't), and the agent instructions
   say every command they list but `mirror` does. Show Resolute in the menu bar doesn't say

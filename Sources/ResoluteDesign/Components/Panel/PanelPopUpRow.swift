@@ -32,12 +32,28 @@ public struct PanelPopUpRow: View {
 
 /// The native pop-up button for a list of choices, as wide as its longest choice. Choosing
 /// an item runs that choice; nothing changes until the app updates the choices.
+///
+/// When none of the choices is the one in use, as with a display kept in a hidden mode,
+/// which the panel's lists leave out, the button reads "Other" rather than nothing.
 struct PanelPopUp: View {
     var title: String
     var choices: [PanelChoice]
 
+    /// What the button reads when no choice is selected.
+    static let otherTitle = "Other"
+
+    /// Whether the button needs an item of its own to read: a pop-up without a selected item
+    /// draws an empty button.
+    var showsOther: Bool {
+        !choices.isEmpty && choices.selectedIndex == nil
+    }
+
     var body: some View {
         Picker(title, selection: selection) {
+            if showsOther {
+                Text(Self.otherTitle).tag(Int?.none)
+                Divider()
+            }
             ForEach(choices.indices, id: \.self) { index in
                 Text(choices[index].title)
                     .accessibilityLabel(choices[index].spokenLabel)

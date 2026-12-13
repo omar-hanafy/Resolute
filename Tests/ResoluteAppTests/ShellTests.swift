@@ -66,6 +66,34 @@ func offscreenWindow() -> NSWindow {
         #expect(applied.policies == [.regular, .accessory])
     }
 
+    /// ⌘Q closes Resolute's windows instead of quitting. It used to count the Resolute window
+    /// alone, so with Welcome still open the next ⌘Q quit Resolute.
+    @Test func commandQClosesEveryOpenWindowWelcomeIncluded() {
+        let main = offscreenWindow()
+        let welcome = offscreenWindow()
+        controller.windowWillOpen(main)
+        controller.track(welcome)
+        #expect(Set(controller.windows.map(ObjectIdentifier.init)) == [ObjectIdentifier(main), ObjectIdentifier(welcome)])
+        // The Resolute window closes first; Welcome alone still makes ⌘Q close a window.
+        controller.windowDidClose(main)
+        #expect(controller.windows == [welcome])
+        let commandQ = TerminationPolicy.State(request: .commandQ, hasOpenWindow: !controller.windows.isEmpty)
+        #expect(TerminationPolicy.decide(commandQ) == .closeWindows)
+        controller.closeWindows()
+        #expect(controller.windows.isEmpty)
+        #expect(controller.policy == .accessory)
+        let next = TerminationPolicy.State(request: .commandQ, hasOpenWindow: !controller.windows.isEmpty)
+        #expect(TerminationPolicy.decide(next) == .quit(asking: []))
+    }
+
+    /// A window that went away without closing is no window to close.
+    @Test func forgetsAWindowThatIsGone() {
+        autoreleasepool {
+            controller.windowWillOpen(offscreenWindow())
+        }
+        #expect(controller.windows.isEmpty)
+    }
+
     @Test func leavesTheDockWhenTheResoluteWindowCloses() throws {
         let model = AppModel(environment: .gallery())
         let navigation = WindowNavigation(route: model.defaultRoute)
@@ -100,12 +128,12 @@ func offscreenWindow() -> NSWindow {
         #expect(TerminationPolicy.decide(State(request: .commandQ, hasOpenWindow: true, isPanelKey: true)) == .quit(asking: []))
     }
 
-    @Test(arguments: [TerminationRequest.explicit, .system])
+    @Test(arguments: [TerminationRequest.explicit, .system, .sessionEnd])
     func quitResoluteQuitsEvenWithTheWindowOpen(_ request: TerminationRequest) {
         #expect(TerminationPolicy.decide(State(request: request, hasOpenWindow: true)) == .quit(asking: []))
     }
 
-    @Test(arguments: [TerminationRequest.commandQ, .explicit, .system])
+    @Test(arguments: [TerminationRequest.commandQ, .explicit, .system, .sessionEnd])
     func refusesDuringASwitchOrAWrite(_ request: TerminationRequest) {
         #expect(TerminationPolicy.decide(State(request: request, hasOpenWindow: true, isChangingMode: true)) == .refuse)
         #expect(TerminationPolicy.decide(State(request: request, isWritingOverride: true)) == .refuse)
@@ -117,6 +145,56 @@ func offscreenWindow() -> NSWindow {
             == .quit(asking: [.unsavedCustomResolutions(displayName: "Studio")]))
         #expect(TerminationPolicy.decide(State(request: .system, hasPendingRestores: true, unsavedOverrideName: "Studio"))
             == .quit(asking: [.pendingRestores, .unsavedCustomResolutions(displayName: "Studio")]))
+    }
+
+    /// Logging out, restarting and shutting down end the session, and a hidden mode on trial
+    /// with it. Asking about a waiting revert there held the logout up until someone answered,
+    /// and Return, Esc or nobody at the Mac cancelled it.
+    @Test func loggingOutDoesNotAskAboutAWaitingRevert() {
+        #expect(TerminationPolicy.decide(State(request: .sessionEnd, hasPendingRestores: true)) == .quit(asking: []))
+        #expect(TerminationPolicy.decide(State(request: .sessionEnd, hasOpenWindow: true, hasPendingRestores: true)) == .quit(asking: []))
+        // Unsaved changes are still asked about, as any app asks at logout.
+        #expect(TerminationPolicy.decide(State(request: .sessionEnd, hasPendingRestores: true, unsavedOverrideName: "Studio"))
+            == .quit(asking: [.unsavedCustomResolutions(displayName: "Studio")]))
+        // A quit from the Dock or a script ends no session, so it still asks.
+        #expect(TerminationPolicy.decide(State(request: .system, hasPendingRestores: true)) == .quit(asking: [.pendingRestores]))
+    }
+
+    static func quitEvent() -> NSAppleEventDescriptor {
+        NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication),
+            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+        )
+    }
+
+    /// macOS says why it quits every app in the quit event's `kAEQuitReason`.
+    @Test(arguments: [
+        OSType(kAELogOut), OSType(kAEReallyLogOut), OSType(kAERestart), OSType(kAEShowRestartDialog),
+        OSType(kAEShutDown), OSType(kAEShowShutdownDialog),
+    ])
+    func readsLoggingOutRestartingAndShuttingDown(_ reason: OSType) {
+        let asAttribute = Self.quitEvent()
+        asAttribute.setAttribute(NSAppleEventDescriptor(enumCode: reason), forKeyword: AEKeyword(kAEQuitReason))
+        #expect(TerminationRequest(isExplicit: false, appleEvent: asAttribute) == .sessionEnd)
+        let asParameter = Self.quitEvent()
+        asParameter.setParam(NSAppleEventDescriptor(typeCode: reason), forKeyword: AEKeyword(kAEQuitReason))
+        #expect(TerminationRequest(isExplicit: false, appleEvent: asParameter) == .sessionEnd)
+        // Quit Resolute chosen as the session ends is still Quit Resolute.
+        #expect(TerminationRequest(isExplicit: true, appleEvent: asAttribute) == .explicit)
+    }
+
+    @Test func aQuitForAnotherReasonEndsNoSession() {
+        let quitAll = Self.quitEvent()
+        quitAll.setAttribute(NSAppleEventDescriptor(enumCode: OSType(kAEQuitAll)), forKeyword: AEKeyword(kAEQuitReason))
+        #expect(TerminationRequest(isExplicit: false, appleEvent: quitAll) == .system)
+        #expect(TerminationRequest(isExplicit: false, appleEvent: Self.quitEvent()) == .system)
+        // An event that isn't a quit says nothing, whatever it carries.
+        let open = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
+            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+        )
+        open.setAttribute(NSAppleEventDescriptor(enumCode: OSType(kAEReallyLogOut)), forKeyword: AEKeyword(kAEQuitReason))
+        #expect(TerminationRequest(isExplicit: false, appleEvent: open) == .commandQ)
     }
 
     @Test func tellsQuitResoluteFromCommandQAndFromOtherApps() {
@@ -481,6 +559,29 @@ struct PanelFixtureView: View {
             .display(.id(FakeDisplayService.builtInID)), .display(.id(FakeDisplayService.dellID)),
             .display(.overrideKey(away.key)), .presets, .history,
         ])
+    }
+
+    /// A display that is away, whose override file names none, is called in the Go menu what
+    /// its page and the sidebar call it: the name History recorded.
+    @Test func namesADisplayThatIsAwayInTheGoMenuAsItsPageDoes() {
+        let key = OverrideKey(vendorID: 0x1E6D, productID: 0x5B11)
+        let away = AppModel.OverrideTarget(key: key, name: AppModel.fallbackName(for: key), hasOverride: true)
+        let mode = HistoryEntry.ModeRecord(
+            modeID: 1, width: 2560, height: 1440, pixelWidth: 5120, pixelHeight: 2880, refreshRate: 60, ioFlags: DisplayMode.Flag.native
+        )
+        let visit = HistoryEntry(
+            date: Date().addingTimeInterval(-3600), source: .panel,
+            change: .mode(HistoryEntry.ModeChange(
+                display: HistoryEntry.DisplayRecord(id: 9, name: "LG UltraFine 5K", vendorID: key.vendorID, productID: key.productID),
+                from: nil, to: mode
+            )),
+            outcome: .applied
+        )
+        let go = NSMenu(title: "Go")
+        MainMenu.fillGoMenu(go, displays: [], notConnected: [away], history: [visit], handler: nil)
+        #expect(go.items.first?.title == "LG UltraFine 5K")
+        MainMenu.fillGoMenu(go, displays: [], notConnected: [away], handler: nil)
+        #expect(go.items.first?.title == "Display 1e6d:5b11")
     }
 
     @Test func fillsTheGoMenuWhenItOpens() {

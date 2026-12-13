@@ -27,6 +27,28 @@ enum ResolutionChoices {
 
     static let stopFootnote = "Clicking a size switches right away. Hold ⌥ to see the pixel size of each."
 
+    // MARK: - The group under the sizes
+
+    /// A row of the tab's group.
+    enum GroupRow: Hashable {
+        /// A standard display's Resolution pop-up.
+        case resolution
+        /// Sharp Scaling once its sizes are in use, with Remove… (Figma 67:2175).
+        case sharpScaling
+        case refreshRate
+    }
+
+    /// The group's rows, top to bottom. A display with sizes to step through has them above
+    /// the group (`hasStops`); another one starts with its Resolution pop-up. The Sharp
+    /// Scaling row is there whenever its sizes are in use, also when macOS offers a single
+    /// one, which makes no Larger Text ↔ More Space: Remove… must stay within reach.
+    static func groupRows(hasStops: Bool, sharpScaling: SharpScalingModel.Placement?) -> [GroupRow] {
+        var rows: [GroupRow] = hasStops ? [] : [.resolution]
+        if sharpScaling == .row { rows.append(.sharpScaling) }
+        rows.append(.refreshRate)
+        return rows
+    }
+
     // MARK: - Refresh rate
 
     /// One refresh rate the pop-up lists, by `RefreshRate.key`.

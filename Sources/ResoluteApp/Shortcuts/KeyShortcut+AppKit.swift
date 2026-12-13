@@ -15,6 +15,15 @@ extension KeyShortcut {
         Self.keyCodes[key] != nil && !modifiers.subtracting(.shift).isEmpty
     }
 
+    /// A key with Command, or Command and Shift, and nothing else: what apps use for their
+    /// own commands (⌘C, ⌘W, ⇧⌘Z). A shortcut that works from anywhere is taken before the
+    /// app in front sees the key, so one of these would take that command from every app.
+    /// Function keys are left out: apps seldom use them with Command, and what macOS does
+    /// with them is refused as a shortcut of its own.
+    var isAppCommand: Bool {
+        modifiers.subtracting(.shift) == .command && !Self.functionKeys.contains(key)
+    }
+
     /// Reads a spec such as "control+option+r", as the preferences keep it. Only a shortcut
     /// that can work from anywhere is read.
     init?(spec: String) {
@@ -33,12 +42,39 @@ extension KeyShortcut {
     /// from anywhere.
     init?(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) {
         guard let key = Self.keyCodes.first(where: { $0.value == keyCode })?.key else { return nil }
-        var modifiers: Modifiers = []
-        if modifierFlags.contains(.control) { modifiers.insert(.control) }
-        if modifierFlags.contains(.option) { modifiers.insert(.option) }
-        if modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-        if modifierFlags.contains(.command) { modifiers.insert(.command) }
-        guard let shortcut = KeyShortcut(key: key, modifiers: modifiers), shortcut.isGlobal else { return nil }
+        guard let shortcut = KeyShortcut(key: key, modifiers: Modifiers(modifierFlags)), shortcut.isGlobal else { return nil }
+        self = shortcut
+    }
+
+    /// The shortcut that is a menu item's key equivalent; nil for an item without one.
+    @MainActor
+    init?(keyEquivalentOf item: NSMenuItem) {
+        self.init(keyEquivalent: item.keyEquivalent, modifierMask: item.keyEquivalentModifierMask)
+    }
+
+    /// The shortcut a menu's key equivalent stands for, with its key named by its place on a
+    /// US keyboard as every shortcut's is: "?" is Shift with "/". Nil without a key
+    /// equivalent, or with one no shortcut can have, such as the Globe key ones macOS adds to
+    /// the Window menu.
+    init?(keyEquivalent: String, modifierMask: NSEvent.ModifierFlags) {
+        guard keyEquivalent.count == 1, let character = keyEquivalent.first, !modifierMask.contains(.function) else {
+            return nil
+        }
+        var modifiers = Modifiers(modifierMask)
+        let key: String
+        if let named = Self.keyEquivalentKeys[character] {
+            key = named
+        } else if let unshifted = Self.shiftedKeys[character] {
+            key = unshifted
+            modifiers.insert(.shift)
+        } else if character.isUppercase {
+            // AppKit reads a capital letter as the letter with Shift.
+            key = character.lowercased()
+            modifiers.insert(.shift)
+        } else {
+            key = String(character)
+        }
+        guard Self.keyCodes[key] != nil, let shortcut = KeyShortcut(key: key, modifiers: modifiers) else { return nil }
         self = shortcut
     }
 
@@ -63,6 +99,33 @@ extension KeyShortcut {
         "control": .control, "option": .option, "shift": .shift, "command": .command,
     ]
 
+    /// F1 to F20.
+    private static let functionKeys = Set((1...20).map { "f\($0)" })
+
+    /// What a US keyboard types with Shift, and the key it is on.
+    private static let shiftedKeys: [Character: String] = [
+        "~": "`", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9",
+        ")": "0", "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".",
+        "?": "/",
+    ]
+
+    /// The characters AppKit uses in key equivalents for keys that type none, and their keys.
+    private static let keyEquivalentKeys: [Character: String] = {
+        var keys: [Character: String] = [
+            "\r": "return", "\t": "tab", " ": "space", "\u{8}": "delete", "\u{7F}": "forwarddelete",
+            "\u{1B}": "escape",
+        ]
+        let special: [(Int, String)] = [
+            (NSUpArrowFunctionKey, "up"), (NSDownArrowFunctionKey, "down"), (NSLeftArrowFunctionKey, "left"),
+            (NSRightArrowFunctionKey, "right"), (NSHomeFunctionKey, "home"), (NSEndFunctionKey, "end"),
+            (NSPageUpFunctionKey, "pageup"), (NSPageDownFunctionKey, "pagedown"), (NSDeleteFunctionKey, "forwarddelete"),
+        ]
+        for (code, name) in special + (1...20).map({ (NSF1FunctionKey + $0 - 1, "f\($0)") }) {
+            if let scalar = Unicode.Scalar(code) { keys[Character(scalar)] = name }
+        }
+        return keys
+    }()
+
     /// Keys by their US-keyboard names, with the virtual key codes of HIToolbox's Events.h.
     static let keyCodes: [String: UInt16] = [
         "a": 0x00, "s": 0x01, "d": 0x02, "f": 0x03, "h": 0x04, "g": 0x05, "z": 0x06, "x": 0x07,
@@ -78,4 +141,15 @@ extension KeyShortcut {
         "home": 0x73, "pageup": 0x74, "forwarddelete": 0x75, "end": 0x77, "pagedown": 0x79,
         "left": 0x7B, "right": 0x7C, "down": 0x7D, "up": 0x7E,
     ]
+}
+
+extension KeyShortcut.Modifiers {
+    /// The shortcut modifiers among AppKit's flags; Caps Lock, Fn and the like don't count.
+    init(_ flags: NSEvent.ModifierFlags) {
+        self = []
+        if flags.contains(.control) { insert(.control) }
+        if flags.contains(.option) { insert(.option) }
+        if flags.contains(.shift) { insert(.shift) }
+        if flags.contains(.command) { insert(.command) }
+    }
 }

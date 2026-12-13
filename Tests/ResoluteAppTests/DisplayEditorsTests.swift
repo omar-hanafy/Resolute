@@ -212,4 +212,79 @@ import Testing
         #expect(editor.selectedTarget?.isConnected == false)
         #expect(editor.installedPath == locations.userFile(for: lg.key).path(percentEncoded: false))
     }
+
+    /// A display that is away has one name: what its page's header calls it is what its
+    /// sheets, its questions and the name field's prompt call it. An override that names
+    /// nothing leaves that to the name History last recorded.
+    @Test func callsADisplayThatIsAwayWhatItsPageCallsIt() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lg = SampleDisplays.lgUltraFine5K
+        try install(lg.override)
+        try recordVisit(of: lg)
+        model.refresh()
+        let header = DisplayPagePresentation.notConnectedName(
+            for: lg.key, listed: model.overrideTargets.first { $0.key == lg.key }?.name, history: model.historyEntries
+        )
+        #expect(header == "LG UltraFine 5K")
+
+        let editors = makeEditors()
+        let editor = editors.editor(for: lg.key)
+        #expect(editor.selectedTarget?.name == header)
+        #expect(editor.removalTitle == "Remove the custom resolutions for LG UltraFine 5K?")
+        #expect(editor.add(entry) == nil)
+        #expect(editors.unsavedDisplayName == "LG UltraFine 5K")
+        // Reading the displays again keeps the name.
+        editor.refresh()
+        #expect(editor.selectedTarget?.name == header)
+    }
+
+    /// The name its override file gives a display that is away comes first, and its IDs
+    /// stand in when neither the file nor History names it.
+    @Test func namesADisplayThatIsAwayByItsFileThenHistoryThenItsIDs() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lg = SampleDisplays.lgUltraFine5K
+        try install(lg.override)
+        model.refresh()
+        #expect(makeEditors().editor(for: lg.key).selectedTarget?.name == "Display 1e6d:5b11")
+
+        try recordVisit(of: lg)
+        var named = lg.override
+        named.productName = "Studio"
+        try install(named)
+        model.refresh()
+        #expect(makeEditors().editor(for: lg.key).selectedTarget?.name == "Studio")
+    }
+
+    /// An editor on its own, as the tests of the model make it, knows no History.
+    @Test func anEditorOnItsOwnNamesADisplayThatIsAwayByItsIDs() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lg = SampleDisplays.lgUltraFine5K
+        try install(lg.override)
+        try recordVisit(of: lg)
+        let editor = CustomResolutionsModel(
+            service: service, store: OverrideStore(locations: locations),
+            installer: OverrideInstaller(locations: locations, runner: ShellCommandRunner()), icons: Self.everyIcon,
+            pinnedTo: lg.key
+        )
+        #expect(editor.selectedTarget?.name == "Display 1e6d:5b11")
+    }
+
+    /// A switch on `display` two days ago, as History records one, under the display's name.
+    func recordVisit(of display: SampleDisplays.NotConnected) throws {
+        let mode = HistoryEntry.ModeRecord(
+            modeID: 1, width: 2560, height: 1440, pixelWidth: display.nativeSize.width, pixelHeight: display.nativeSize.height,
+            refreshRate: 60, ioFlags: DisplayMode.Flag.native
+        )
+        let entry = HistoryEntry(
+            date: Date().addingTimeInterval(-2 * 24 * 3600),
+            source: .panel,
+            change: .mode(HistoryEntry.ModeChange(
+                display: HistoryEntry.DisplayRecord(id: 9, name: display.name, vendorID: display.key.vendorID, productID: display.key.productID),
+                from: nil,
+                to: mode
+            )),
+            outcome: .applied
+        )
+        try HistoryStore(locations: model.support).append(entry)
+    }
 }

@@ -87,4 +87,27 @@ enum Output {
         case .untrusted(let reason): "ignored: \(reason)"
         }
     }
+
+    /// Writes `text` to `descriptor` and gives up quietly when it cannot be written. A closed
+    /// terminal fails every write, and `FileHandle.write(_:)` raises for that, which ends the
+    /// process: a command that still has a trial to undo must outlive its terminal.
+    static func write(_ text: String, to descriptor: Int32) {
+        var bytes = Array(text.utf8)[...]
+        // The prompt's descriptor may be nonblocking; a full terminal gets a moment, not forever.
+        var waits = 0
+        while !bytes.isEmpty {
+            let written = bytes.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
+            if written > 0 {
+                bytes = bytes.dropFirst(written)
+            } else if written < 0, errno == EINTR {
+                continue
+            } else if written < 0, errno == EAGAIN || errno == EWOULDBLOCK, waits < 10 {
+                waits += 1
+                var ready = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&ready, 1, 100)
+            } else {
+                return
+            }
+        }
+    }
 }
